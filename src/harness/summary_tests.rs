@@ -769,22 +769,21 @@ fn codex_label_rejects_warning_prose_and_incomplete_footers() {
     assert_eq!(CodexSummary.model_label(&rows), None);
 }
 
-/// The 0.162.1 title grammar is `[frame ]summary | cwd`: keep the summary,
+/// The 0.174.0 title grammar is `[frame ]summary | cwd`: keep the summary,
 /// drop the cwd, set `working` for a frame, and render every frame to the same
-/// string. Return `None` for the bare cwd and the frame placeholder; fold the
-/// blocked blink to one phase.
+/// string. Return `None` for the bare cwd; fold the blocked blink to one phase.
 #[test]
 fn codex_title_grammar_yields_the_summary() {
     let t = |title: &str| CodexSummary.normalize_title(title);
     let named = Some(("Count to twenty slowly".to_string(), true));
     let idle = Some(("Count to twenty slowly".to_string(), false));
 
-    // The four title forms of one turn, in order.
+    // The four title forms of a first turn, in order.
     assert_eq!(t("codex-work"), None, "the cwd basename is not a summary");
     assert_eq!(
-        t("⠴ ⠴ | codex-work"),
-        None,
-        "the placeholder is a frame, not text"
+        t("⠙ codex-work"),
+        Some(("codex-work".to_string(), true)),
+        "before the session is named, the frame heads the bare cwd"
     );
     assert_eq!(t("⠙ Count to twenty slowly | codex-work"), named);
     assert_eq!(t("Count to twenty slowly | codex-work"), idle);
@@ -793,11 +792,6 @@ fn codex_title_grammar_yields_the_summary() {
         assert_eq!(
             t(&format!("{frame} Count to twenty slowly | codex-work")),
             named,
-            "{frame:?}"
-        );
-        assert_eq!(
-            t(&format!("{frame} {frame} | codex-work")),
-            None,
             "{frame:?}"
         );
         assert_eq!(
@@ -825,6 +819,14 @@ fn codex_title_grammar_yields_the_summary() {
             "{title:?}"
         );
     }
+    assert_eq!(
+        t("[ . ] Action Required | Count to twenty slowly | codex-work"),
+        Some((
+            "[ ! ] Action Required | Count to twenty slowly".to_string(),
+            false
+        )),
+        "the named session's blocked title"
+    );
 
     // No match for foreign, frame-only, empty-summary, and empty titles.
     assert_eq!(t("zellij: main"), None);
@@ -1028,6 +1030,114 @@ fn codex_status_walks_past_queued_message_blocks() {
         "ten indented rows fill the window"
     );
     assert_eq!(deep(11), None, "eleven exhaust it");
+}
+
+/// Place `above` over the 0.174.0 chrome: composer, status line, and footer. With
+/// `ruled`, fence the composer with the full-width rules codex draws when its colour
+/// query goes unanswered; without, leave the blank rows of the filled-box layout.
+fn codex_chrome(above: &[&str], ruled: bool) -> Vec<String> {
+    let fence = if ruled {
+        "─".repeat(120)
+    } else {
+        String::new()
+    };
+    let mut rows = rs(above);
+    rows.extend([
+        fence.clone(),
+        "› Ask Codex to do anything".to_string(),
+        fence,
+        "  GPT-6.1-Sol high · 7.25K used · 20.6K in · 5 out".to_string(),
+        "  ← for agents · ? for shortcuts".to_string(),
+    ]);
+    rows
+}
+
+/// Every status shape reads identically with the composer's rules present or absent,
+/// and the bottom rule leaves the model label readable.
+#[test]
+fn codex_status_reads_through_the_composer_rules() {
+    let working = |text: &str| Some((text.to_string(), "codex:working"));
+    let cases: [(&[&str], _); 6] = [
+        (
+            &[
+                "• Working (6s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+                "",
+            ],
+            working("Working · 1 background terminal running"),
+        ),
+        (
+            &["◦ Working (0s • esc to interrupt)", ""],
+            working("Working"),
+        ),
+        (
+            &[
+                "• Working (8s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+                "",
+                "• Queued follow-up inputs",
+                "  ↳ Then reply ok.",
+                "    ⇧← edit last queued message",
+                "",
+            ],
+            working("Working · 1 background terminal running"),
+        ),
+        (
+            &["• ok", "", "  Worked for 1s • 6:40 PM", ""],
+            Some(("Worked for 1s".to_string(), "codex:worked")),
+        ),
+        (
+            &["• Ran sleep 5 && echo ok", "  └ ok", ""],
+            Some(("Ran sleep 5 && echo ok".to_string(), "codex:ran")),
+        ),
+        (
+            &["  /review - review any changes and find issues", ""],
+            None,
+        ),
+    ];
+    for (above, want) in cases {
+        for ruled in [true, false] {
+            let rows = codex_chrome(above, ruled);
+            assert_eq!(CodexSummary.live_preview(&rows), want, "{above:?} {ruled}");
+            assert_eq!(
+                CodexSummary.model_label(&rows).as_deref(),
+                Some("GPT-6.1-Sol high"),
+                "{above:?} {ruled}"
+            );
+        }
+    }
+
+    // The rule is column 0 and never counts against the indentation window.
+    let mut deep = vec!["• Working (0s • esc to interrupt)"];
+    deep.extend(["  └ line"; 10]);
+    assert_eq!(
+        CodexSummary.live_preview(&codex_chrome(&deep, true)),
+        working("Working")
+    );
+}
+
+/// Exempt only one full-width column-0 rule directly above the composer. Any other
+/// column-0 rule is a foreign row, and the walk stops there: a second rule, a rule
+/// with a blank row before the composer, a short rule, and a labeled separator.
+#[test]
+fn codex_status_exempts_only_the_composer_top_rule() {
+    let rule = "─".repeat(120);
+    let status = "• Working (0s • esc to interrupt)";
+    for (what, between) in [
+        ("two rules", vec![rule.clone(), rule.clone()]),
+        (
+            "blank before the composer",
+            vec![rule.clone(), String::new()],
+        ),
+        ("short", vec!["─".repeat(39)]),
+        (
+            "labeled",
+            vec![format!("─ Worked for 1m 05s {}", "─".repeat(100))],
+        ),
+    ] {
+        let mut rows = rs(&[status, ""]);
+        rows.extend(between);
+        rows.push("› Ask Codex to do anything".to_string());
+        assert_eq!(CodexSummary.live_preview(&rows), None, "{what}");
+    }
 }
 
 /// `• Ran` extracts through its indented attachment, but never through a
@@ -1604,7 +1714,8 @@ fn corpus_positive_states_resolve_exactly() {
             "preview_codex_working",
             include_bytes!("../../tests/corpus/preview_codex_working.bin"),
             &CodexSummary,
-            "GPT-6-Luna max · Working · 1 background terminal running",
+            // Read through the composer's top rule.
+            "GPT-6.1-Sol high · Working · 1 background terminal running",
             "codex:working",
         ),
         Case(
@@ -1619,7 +1730,7 @@ fn corpus_positive_states_resolve_exactly() {
             include_bytes!("../../tests/corpus/preview_codex_queued.bin"),
             &CodexSummary,
             // The status row is read through the queued-inputs block below it.
-            "GPT-6-Luna max · Working · 1 background terminal running",
+            "GPT-6.1-Sol high · Working · 1 background terminal running",
             "codex:working",
         ),
         Case(
@@ -1627,7 +1738,7 @@ fn corpus_positive_states_resolve_exactly() {
             include_bytes!("../../tests/corpus/preview_codex_done.bin"),
             &CodexSummary,
             // The indented completion row, cut before its clock time.
-            "GPT-6-Luna max · Worked for 1s",
+            "GPT-6.1-Sol high · Worked for 1s",
             "codex:worked",
         ),
         Case(
@@ -1807,13 +1918,49 @@ fn rule_reports_working_classifies_every_emitted_id() {
     }
 }
 
+/// The 0.174.0 fixtures carry the composer rules codex draws when its colour query goes
+/// unanswered. A terminal that answers gets a filled background box instead, textually
+/// the same screen with blank rows for the rules: blank them and require the same
+/// preview.
+#[test]
+fn corpus_codex_0174_resolves_alike_without_the_composer_rules() {
+    let rule = "─".repeat(120);
+    for (name, bytes) in [
+        (
+            "preview_codex_working",
+            &include_bytes!("../../tests/corpus/preview_codex_working.bin")[..],
+        ),
+        (
+            "preview_codex_queued",
+            &include_bytes!("../../tests/corpus/preview_codex_queued.bin")[..],
+        ),
+        (
+            "preview_codex_done",
+            &include_bytes!("../../tests/corpus/preview_codex_done.bin")[..],
+        ),
+        (
+            "preview_codex_idle",
+            &include_bytes!("../../tests/corpus/preview_codex_idle.bin")[..],
+        ),
+    ] {
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert_eq!(text.matches(&rule).count(), 2, "{name}: one rule pair");
+        let boxed = text.replace(&rule, "");
+        assert_eq!(
+            corpus(boxed.as_bytes(), &CodexSummary, 120),
+            corpus(bytes, &CodexSummary, 120),
+            "{name}"
+        );
+    }
+}
+
 /// Idle and post-turn screens have no anchor and resolve to the
 /// alternate-screen marker. The claude idle screen is the launch state (`Try
 /// "…"` placeholder, `● high · /effort` hint row, header still connecting);
 /// the done screen has `✻ Sautéed for 17s · done 4:14 PM` as the first
 /// column-0 row above a box holding a typed draft: no `…`, so it is rejected
-/// as a foreign row. The codex idle screen is the 0.162.1 launch state:
-/// the command list above the placeholder composer, nothing between them.
+/// as a foreign row. The codex idle screen is the 0.174.0 launch state:
+/// the command list above the ruled placeholder composer, nothing between them.
 #[test]
 fn corpus_idle_states_fall_through() {
     let cases: [(&str, &[u8], &dyn SummaryAdapter); 5] = [
@@ -1910,7 +2057,8 @@ fn corpus_body_shaped_text_never_extracts() {
         floor("gpt-5.6-sol high · 5.26K used · 28.2K in · 78 out")
     );
 
-    // The same on 0.162.1's alternate screen: `• Ran curl …` and its `└`
+    // The same on 0.162.1's alternate screen, before turn details collapsed
+    // by default: `• Ran curl …` and its `└`
     // output are behind the `• HTTP/2 200` reply bullet, so the scan stops
     // at the bullet and the marker is reported.
     let got = corpus(

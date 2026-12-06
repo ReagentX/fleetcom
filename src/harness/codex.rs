@@ -25,19 +25,18 @@ use super::{
     env_home, home_root, is_uuid,
 };
 
-/// Config override for explicitly launching in embedded mode.
-/// Since codex 0.157.0, running plain `codex` attaches to a shared background
-/// server. With a `-c` override outside a short allowlist, embedded mode is
-/// used instead. `notify` is not on that list, so with only the notify override,
-/// "Running without the shared background server" is displayed at startup.
-/// The warning is displayed only with this feature enabled; its key is on
-/// the allowlist. Use embedded mode to keep the conversation in the task's
-/// process, under `fleetcom` supervision.
+/// Flag selecting embedded mode: the conversation runs in the task's process, under
+/// `fleetcom` supervision. Since codex 0.157.0, running plain `codex` attaches to a
+/// shared background server instead. With `--no-daemon`, codex neither connects to a
+/// running server nor starts one, and shows no embedded-mode startup warning.
 ///
-/// With `--no-daemon`, the same mode is selected, but versions predating the
-/// flag fail to start. With an unknown `features.*` key, only an
-/// unrecognized-setting warning is displayed.
-const EMBEDDED_OVERRIDE: &str = "features.daemon_auto_start=false";
+/// Not `-c features.daemon_auto_start=false`: in 0.174.0 every `features.<name>`
+/// boolean passes the daemon allowlist, so codex probes a running server, compares
+/// feature settings, and blocks startup on an "incompatible feature settings" modal
+/// whose recommended option restarts the shared server and persists the setting. The
+/// key was also retired and restored within 0.168 (#58940, #59447); a retired key is
+/// inert.
+const EMBEDDED_FLAG: &str = "--no-daemon";
 
 /// Upper bound on a rollout's first line, terminator included. The session's
 /// base instructions are included in this line: about 22 KB in rollouts from
@@ -56,14 +55,14 @@ impl Harness for Codex {
         ("codex", "resume")
     }
 
-    /// Include the embedded override on every launch. Otherwise, `codex` attaches to its
+    /// Include [`EMBEDDED_FLAG`] on every launch. Otherwise, `codex` attaches to its
     /// shared background server, and killing the task terminates only the TUI client.
-    /// Inject the notify override and environment only when the configured route can be
-    /// chained and this binary is usable; otherwise, include a notice explaining why
+    /// Append the notify override and set the environment only when the configured route
+    /// can be chained and this binary is usable; otherwise, include a notice explaining why
     /// capture is disabled. Omit the session flag: codex cannot pin an ID at launch.
     fn overlay(&self, capture: &CapturePaths, home: Option<&Path>) -> SpawnPlan {
         let mut plan = SpawnPlan {
-            args: vec!["-c".into(), EMBEDDED_OVERRIDE.into()],
+            args: vec![EMBEDDED_FLAG.into()],
             ..SpawnPlan::default()
         };
         let chain = match config_notify_route(home) {
@@ -91,8 +90,7 @@ impl Harness for Codex {
             "notify=[\"{}\"]",
             toml_escape(&capture.codex_notify.to_string_lossy())
         );
-        // The notify override precedes the embedded one; a test pins that order.
-        plan.args.splice(..0, ["-c".into(), toml.into()]);
+        plan.args.extend(["-c".into(), toml.into()]);
         plan.env = vec![
             capture.capture_env(),
             (NOTIFY_CHAIN_ENV.into(), chain.into()),
@@ -116,7 +114,7 @@ impl Harness for Codex {
     }
 }
 
-/// Status-line prefix for a launch with only the embedded override.
+/// Status-line prefix for a launch with only [`EMBEDDED_FLAG`].
 const CAPTURE_OFF: &str = "codex capture unavailable";
 
 /// Validate one notification at arrival through `--codex-notify-v1` and replace the capture
@@ -425,9 +423,9 @@ mod tests {
     const GRANDCHILD: &str = "019f5454-3d70-7e02-b1c8-2a4b6c8d0e1f";
 
     /// Overlay argv of every fully instrumented launch that uses [`paths`]:
-    /// the notifier, then explicit embedded mode.
+    /// embedded mode, then the notifier.
     fn full_args() -> Vec<OsString> {
-        argv(&["-c", NOTIFY, "-c", EMBEDDED_OVERRIDE])
+        argv(&[EMBEDDED_FLAG, "-c", NOTIFY])
     }
 
     /// Environment of a fully instrumented launch that uses [`paths`] with
@@ -449,7 +447,7 @@ mod tests {
     /// The overlay of a launch whose capture is off, explained by `why`.
     fn embedded_only(why: &str) -> SpawnPlan {
         SpawnPlan {
-            args: argv(&["-c", EMBEDDED_OVERRIDE]),
+            args: argv(&[EMBEDDED_FLAG]),
             env: Vec::new(),
             resume_id: None,
             notice: Some(format!("{CAPTURE_OFF}: {why}")),
@@ -461,12 +459,12 @@ mod tests {
         temp("codex_no_config_home")
     }
 
-    /// For fresh managed launches, include only the two overrides; ignore the minted ID
-    /// because pinning is unsupported. For resumes, place `resume` and the ID before those
-    /// overrides. Set the capture file, an explicitly empty chain to exclude inherited
+    /// For fresh managed launches, include only the embedded flag and the notify override;
+    /// ignore the minted ID because pinning is unsupported. For resumes, place `resume` and
+    /// the ID before them. Set the capture file, an explicitly empty chain to exclude inherited
     /// values, and the validation binary in the environment.
     #[test]
-    fn managed_argv_installs_the_notify_and_embedded_overrides() {
+    fn managed_argv_installs_the_embedded_flag_and_notify_override() {
         let home = no_config_home();
         let fresh = plan(&Codex, &Intent::Fresh, Some(ID), &paths(), Some(&home));
         assert_eq!(fresh.args, full_args());
@@ -483,17 +481,17 @@ mod tests {
         );
         assert_eq!(
             resume.args,
-            argv(&["resume", ID, "-c", NOTIFY, "-c", EMBEDDED_OVERRIDE])
+            argv(&["resume", ID, EMBEDDED_FLAG, "-c", NOTIFY])
         );
         assert_eq!(resume.resume_id.as_deref(), Some(ID));
         assert_eq!(resume.env, full_env(""));
     }
 
-    /// Without a usable binary, include only the embedded override and a notice. Read the
+    /// Without a usable binary, include only the embedded flag and a notice. Read the
     /// route first and report an opaque route before checking the binary. On managed
     /// resumes, preserve the conversation selection before the reduced overlay.
     #[test]
-    fn overlay_without_a_usable_binary_keeps_only_the_embedded_override() {
+    fn overlay_without_a_usable_binary_keeps_only_the_embedded_flag() {
         let paths = CapturePaths {
             fleetcom_binary: None,
             ..paths()
@@ -510,7 +508,7 @@ mod tests {
             &paths,
             Some(&no_config_home()),
         );
-        assert_eq!(resume.args, argv(&["resume", ID, "-c", EMBEDDED_OVERRIDE]));
+        assert_eq!(resume.args, argv(&["resume", ID, EMBEDDED_FLAG]));
         assert_eq!(
             resume.notice.as_deref(),
             Some(&*format!("{CAPTURE_OFF}: {why}"))
@@ -587,7 +585,7 @@ mod tests {
         )));
     }
 
-    /// For an unrepresentable route, inject only the embedded override, no environment, and
+    /// For an unrepresentable route, inject only the embedded flag, no environment, and
     /// a notice. Keep the task in embedded mode even without capture.
     #[test]
     fn overlay_skips_an_unrepresentable_config_notify() {
@@ -635,10 +633,9 @@ mod tests {
         assert_eq!(
             plan.args,
             argv(&[
+                EMBEDDED_FLAG,
                 "-c",
-                r#"notify=["/Odd Path/it's \"here\"\\now"]"#,
-                "-c",
-                EMBEDDED_OVERRIDE
+                r#"notify=["/Odd Path/it's \"here\"\\now"]"#
             ])
         );
     }

@@ -37,9 +37,9 @@ fn turn_complete(thread: &str) -> String {
     format!(r#"{{"type":"agent-turn-complete","thread-id":"{thread}","turn-id":"t","cwd":"/w"}}"#)
 }
 
-/// Config override for embedded mode, placed after the notify override on
-/// every instrumented `codex` launch.
-const CODEX_EMBEDDED: &str = "features.daemon_auto_start=false";
+/// Embedded-mode flag, placed before the notify override on every
+/// instrumented `codex` launch.
+const CODEX_EMBEDDED: &str = "--no-daemon";
 
 /// Send a handshake scoped to the scratch tree. Put `/usr/bin:/bin` after the
 /// stubs in `PATH` because the `codex` stub runs `mkdir`.
@@ -330,8 +330,8 @@ fn codex_capture_file_drives_save_and_load_resumes() {
     assert_daemon_namespaced(&script, daemon.0.id(), "notify script", &argv);
     assert_eq!(
         argv,
-        ["-c", notify.as_str(), "-c", CODEX_EMBEDDED],
-        "a bare spawn must receive the two overrides and nothing else"
+        [CODEX_EMBEDDED, "-c", notify.as_str()],
+        "a bare spawn must receive the embedded flag and notify override and nothing else"
     );
 
     // Exit the stub silently so the notify script is the only ID channel. Wait for both
@@ -383,8 +383,8 @@ fn codex_capture_file_drives_save_and_load_resumes() {
     );
     assert_eq!(
         argv[2..],
-        ["-c", notify.as_str(), "-c", CODEX_EMBEDDED],
-        "the respawn must be re-instrumented with both overrides: {argv:?}"
+        [CODEX_EMBEDDED, "-c", notify.as_str()],
+        "the respawn must be re-instrumented with the embedded flag and notify override: {argv:?}"
     );
 
     stop_daemon(&mut daemon);

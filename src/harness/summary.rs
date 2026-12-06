@@ -154,8 +154,8 @@ impl SummaryAdapter for ClaudeSummary {
 }
 
 /// Match a full-width horizontal rule: at least 40 `─` characters after trimming.
-/// Exclude box borders and short inline rules. Claude's input box is fenced
-/// by two full-width rules.
+/// Exclude box borders and short inline rules. Claude's input box and, since
+/// 0.174.0, codex's composer are fenced by two full-width rules.
 fn is_rule_row(row: &str) -> bool {
     let mut n = 0usize;
     for c in row.trim().chars() {
@@ -368,9 +368,10 @@ const CODEX_STATUS_WINDOW: usize = 10;
 /// Codex summary adapter for the inline UI on the primary screen and the
 /// fullscreen transcript on the alternate screen, with the same matchers on
 /// either screen. Anchor at the composer: the bottom-most column-0 prompt-glyph
-/// row that is not a modal selector. Scan above it for status rows, stopping at
-/// the first foreign row. Check for an approval modal first, with the composer
-/// absent. Also check below the composer for a status line or indented hints.
+/// row that is not a modal selector. Scan above it for status rows, past the
+/// composer's top rule when present, stopping at the first foreign row. Check
+/// for an approval modal first, with the composer absent. Also check below the
+/// composer for a status line or indented hints.
 pub struct CodexSummary;
 
 impl SummaryAdapter for CodexSummary {
@@ -386,19 +387,19 @@ impl SummaryAdapter for CodexSummary {
         codex_model_label(rows)
     }
 
-    /// Codex 0.162.1 titles the terminal `[head ]summary | cwd`, where `cwd` is
-    /// the working directory's basename and `head` is a braille frame or the
-    /// blocked blink `[ . ] `/`[ ! ] `. Across one turn the title reads
-    /// `codex-work` at startup, `⠴ ⠴ | codex-work` for the first seconds of
-    /// the turn (the summary is a frame placeholder until the turn is named),
-    /// `⠙ Count to twenty slowly | codex-work` while working, and `Count to
-    /// twenty slowly | codex-work` after. Return the summary, split at the last
-    /// ` | `, with `working` set for a frame head; fold the blink to its
-    /// `[ ! ] ` phase. Return `None` for the bare cwd (rendered verbatim on the
-    /// alternate screen)
-    /// and for a placeholder or empty summary: the working signal is lost for
-    /// the placeholder seconds rather than a frame rendering as text. A headed
-    /// title without ` | ` is all summary.
+    /// Codex titles the terminal `[head ]summary | cwd`, where `cwd` is the working
+    /// directory's basename, `summary` is the session name, and `head` is a braille
+    /// frame or the blocked blink `[ . ] `/`[ ! ] `. Since 0.164 (#55324) there is
+    /// no placeholder summary: across a first turn on 0.174.0 the title reads
+    /// `codex-work` at startup, `⠙ codex-work` while working until the title thread
+    /// names the session, then `⠹ Count to twenty slowly | codex-work`, and
+    /// `Count to twenty slowly | codex-work` at rest. Blocked, it reads
+    /// `[ . ] Action Required | Count to twenty slowly | codex-work`, blinking with
+    /// `[ ! ] `. Return the summary, split at the last ` | `, with `working` set for a
+    /// frame head; fold the blink to its `[ ! ] ` phase. Return `None` for the bare
+    /// cwd (rendered verbatim on the alternate screen) and for an empty summary. A
+    /// headed title without ` | ` is all summary, so `⠙ codex-work` yields the cwd
+    /// basename, working.
     fn normalize_title(&self, title: &str) -> Option<(String, bool)> {
         let frame = after_frame(title, braille_frame);
         let blink = title
@@ -410,11 +411,8 @@ impl SummaryAdapter for CodexSummary {
             None if frame.is_some() || blink.is_some() => rest,
             None => return None,
         };
-        let mut chars = summary.chars();
-        match chars.next() {
-            None => return None,
-            Some(c) if braille_frame(c) && chars.next().is_none() => return None,
-            Some(_) => {}
+        if summary.is_empty() {
+            return None;
         }
         let text = if blink.is_some() {
             format!("[ ! ] {summary}")
@@ -586,10 +584,10 @@ fn codex_model_with_reasoning(item: &str) -> bool {
 
 /// The composer: the bottom-most column-0 [`CODEX_PROMPT`] row that is not a modal
 /// selector. The row is the glyph alone or the glyph and a space. Rows below it are
-/// tolerated, never required: blank rows, indented affordance hints (`tab to queue
-/// message`), or the status line. Hints may be painted below the composer without a
-/// status line. Prefer the bottom-most glyph: the same glyph is present in prompt
-/// echoes above the composer in scrollback.
+/// tolerated, never required: blank rows, the composer's bottom rule, indented
+/// affordance hints (`tab to queue message`), or the status line. Hints may be
+/// painted below the composer without a status line. Prefer the bottom-most glyph:
+/// the same glyph is present in prompt echoes above the composer in scrollback.
 fn codex_composer(rows: &[String]) -> Option<usize> {
     rows.iter().rposition(|r| {
         let mut chars = r.chars();
@@ -599,9 +597,10 @@ fn codex_composer(rows: &[String]) -> Option<usize> {
     })
 }
 
-/// Walk up from the composer through the status region: blanks and indented rows
-/// (tool-output attachments like `└ ok`, wrapped continuations) are skipped,
-/// [`CODEX_QUEUED_HEADS`] are walked past, then inspect the first other column-0 row.
+/// Walk up from the composer through the status region: the composer's top rule
+/// ([`codex_composer_rule`]), blanks, and indented rows (tool-output attachments like
+/// `└ ok`, wrapped continuations) are skipped, [`CODEX_QUEUED_HEADS`] are walked past,
+/// then inspect the first other column-0 row.
 /// Extract only [`codex_worked`], [`codex_status_head`], or `• Ran ` shapes; stop at
 /// any other column-0 row (a reply bullet, a `⚠` notice, a turn separator): `• Ran`
 /// rows from prior turns are retained in scrollback; skip past an unknown row to
@@ -609,10 +608,14 @@ fn codex_composer(rows: &[String]) -> Option<usize> {
 /// indented, so it is tested before the indentation skip. `• Ran ` is tested before
 /// the status head, which is matched on structure, not on a literal verb.
 fn codex_status(rows: &[String], composer: usize) -> Option<(String, &'static str)> {
+    let top = match composer.checked_sub(1) {
+        Some(above) if codex_composer_rule(&rows[above]) => above,
+        _ => composer,
+    };
     // Indented rows crossed since the last column-0 row. Exclude rows below a queued
     // head from the count to avoid exhausting the window on a deep queue.
     let mut indented = 0usize;
-    for row in rows[..composer].iter().rev() {
+    for row in rows[..top].iter().rev() {
         if row.is_empty() {
             continue;
         }
@@ -643,9 +646,21 @@ fn codex_status(rows: &[String], composer: usize) -> Option<(String, &'static st
     None
 }
 
+/// The composer's top rule: a column-0 full-width `─` row directly above the composer.
+/// Since 0.174.0 (#63741) codex queries the terminal's colours with `OSC 10;?` and
+/// `OSC 11;?` at startup and, when the query goes unanswered, fences the composer with
+/// a rule above and below. fleetcom's emulator never answers, so the rules are always drawn under
+/// fleetcom. A terminal that answers gets a filled background box with no rule row:
+/// the rule is optional, never required. Exempt only this one row: a rule anywhere
+/// else is a foreign row, and the walk stops there.
+fn codex_composer_rule(row: &str) -> bool {
+    row.starts_with('─') && is_rule_row(row)
+}
+
 /// `  Worked for 1s • 4:19 PM` → `Worked for 1s`: the completion row codex
-/// 0.162.1 paints under the last reply, indented like an attachment. Require
-/// the ` • ` before the clock time: `Worked for` alone is conversation prose.
+/// paints under the last reply of a turn without tool calls, indented like an
+/// attachment. Require the ` • ` before the clock time: `Worked for` alone is
+/// conversation prose.
 fn codex_worked(row: &str) -> Option<String> {
     let (duration, _) = row
         .trim_start()

@@ -36,23 +36,29 @@ fleetcom client's output.
 Use the `preview_*.bin` fixtures to verify summary-adapter extraction,
 normalization, and fallback behavior. Each fixture is a constructed repaint
 stream: optional alternate-screen entry, clear, home, then sanitized screen rows
-joined with CRLF. Claude and Grok use the alternate screen. Codex 0.162.1 runs
-on the alternate screen from startup, so the five codex fixtures captured on it
-(`idle`, `working`, `queued`, `done`, `ran_done`) are prefixed with `1049h`; the older
-codex fixtures and omp are inline. Identifying and user-configured text is
-replaced with alignment-preserving synthetic values. Geometry is 40×120 unless
+joined with CRLF. Claude and Grok use the alternate screen. Codex 0.162.1 and
+0.174.0 run on the alternate screen from startup by default, so the codex
+fixtures captured on them (`idle`, `working`, `queued`, and `done` on 0.174.0;
+`ran_done` on 0.162.1) are prefixed with `1049h`; the older codex fixtures and
+omp are inline. Identifying and user-configured text is replaced with
+alignment-preserving synthetic values. Geometry is 40×120 unless
 noted.
 
 Geometry is 40×80 for `preview_codex_reasoning.bin`, bottom-anchored on a
 40-row screen to reproduce the inline layout.
 
 Indentation in the Codex hint-row and approval fixtures is approximate; match
-trimmed heads and column-0 structure in their tests. In the codex 0.162.1
-fixtures, the first painted row is the `>_ OpenAI Codex (v0.162.1)` header,
+trimmed heads and column-0 structure in their tests. In the codex 0.162.1 and
+0.174.0 fixtures, the first painted row is the `>_ OpenAI Codex (v…)` header,
 with a same-width synthetic working directory on the row below it; the
-`GPT-6-Luna max · … in · … out` status line, token counters, clock times, and
-prompts are verbatim. In the Claude fixtures with a model prefix, the first
-painted rows are claude 2.1.296's three-row logo header (`Claude Code
+`GPT-6-Luna max · … in · … out` (0.162.1) and `GPT-6.1-Sol high · … in · … out`
+(0.174.0) status lines, token counters, clock times, and prompts are verbatim.
+The 0.174.0 fixtures were rebuilt on 2026-12-05 from tmux `capture-pane` text of
+a 40×120 session in which codex's `OSC 10`/`OSC 11` colour query went
+unanswered, as it always does under fleetcom, so full-width `─` rules fence the
+composer above and below. A test blanks those rows to cover the filled-box
+layout codex draws when the query is answered; before 0.174.0, the rows were
+blank. In the Claude fixtures with a model prefix, the first painted rows are claude 2.1.296's three-row logo header (`Claude Code
 v2.1.296`, `Fable 5.1 with high effort · Claude Max`, working directory); the
 working directory on the header row and on the statusline row below the input
 box is a same-width synthetic path. In the fixtures captured on 2.1.296, the
@@ -91,14 +97,14 @@ prevent a byte-for-byte match with the captured header.
 | `preview_claude_body_menu_idle.bin` | body from 2.1.215, header transplanted from 2.1.296: approval-menu text touching the chrome window, input box intact | extraction aborted at a foreign column-0 row; marker fallback |
 | `preview_claude_tasklist.bin` | 2.1.215, not re-observed on 2.1.296: spinner above a six-row task-list block, agent roster below the box | `claude:spinner` through a bounded indented block |
 | `preview_claude_body_above_tasklist.bin` | 2.1.215, not re-observed on 2.1.296: spinner-shaped body row above `⏺` prose and the task list | negative: status structure rejected on column-0 prose |
-| `preview_codex_working.bin` | codex 0.162.1, captured 2026-10-10: `• Working (3s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close` | `codex:working` normalization: affordances stripped, slow suffix kept |
+| `preview_codex_working.bin` | codex 0.174.0, captured 2026-12-05: `• Working (6s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close` over the indented collapsed `▸ Running sleep 15` row, composer fenced by rules | `codex:working` normalization through the composer's top rule: affordances stripped, slow suffix kept |
 | `preview_codex_working_over_ran.bin` | codex 0.144.6: working with a `• Ran` row higher in the same turn | `codex:working` preferred at the pin; stale row excluded |
 | `preview_codex_scrollback.bin` | codex 0.144.6: finished turn, `• Ran` from the prior turn in scrollback | scan stopped at the reply bullet; floor-tier fallback |
-| `preview_codex_ran.bin` | codex 0.144.6, synthetic: transient completion row (no raw capture holds it) | `codex:ran` extraction through the `└` attachment row |
-| `preview_codex_ran_done.bin` | codex 0.162.1, captured 2026-10-10: finished turn, `• Ran curl -sI https://example.com` and its `└` output behind the `• HTTP/2 200` reply bullet | scan stopped at the reply bullet; marker fallback on the alternate screen |
-| `preview_codex_queued.bin` | codex 0.162.1, captured 2026-10-10: `• Working` row separated from the composer by a `• Queued follow-up inputs` block with one `↳` message and its `⇧←` hint | `codex:working` extracted across queued-message heads; model label from the `in · out` status line |
-| `preview_codex_done.bin` | codex 0.162.1, captured 2026-10-10: finished turn, `• ok` reply over the indented `Worked for 1s • 4:19 PM` completion row | `codex:worked` cut before the clock time |
-| `preview_codex_idle.bin` | codex 0.162.1, captured 2026-10-10: launch state, command list over the `› Ask Codex to do anything` placeholder, `0 in · 0 out` status line | fall-through to the marker |
+| `preview_codex_ran.bin` | codex 0.144.6, synthetic: transient completion row (no raw capture holds it). Since 0.174.0, codex collapses turn details by default (`▸ Ran …`); the `• Ran` layout remains with collapsing turned off | `codex:ran` extraction through the `└` attachment row |
+| `preview_codex_ran_done.bin` | codex 0.162.1, captured 2026-10-10, before turn details collapsed by default; 0.174.0 still paints this layout with collapsing turned off: finished turn, `• Ran curl -sI https://example.com` and its `└` output behind the `• HTTP/2 200` reply bullet, blank rows where 0.174.0 draws composer rules | scan stopped at the reply bullet; marker fallback on the alternate screen |
+| `preview_codex_queued.bin` | codex 0.174.0, captured 2026-12-05: `• Working` row separated from the composer by a `• Queued follow-up inputs` block with one `↳` message and its `⇧←` hint, composer fenced by rules | `codex:working` extracted across queued-message heads and the composer's top rule; model label from the `in · out` status line |
+| `preview_codex_done.bin` | codex 0.174.0, captured 2026-12-05: finished turn, `• ok` reply over the indented `Worked for 1s • 6:40 PM` completion row, composer fenced by rules | `codex:worked` cut before the clock time |
+| `preview_codex_idle.bin` | codex 0.174.0, constructed 2026-12-05 from the first-turn screen (`◦ Working (0s …)`) by blanking its submitted prompt and working rows; the command list, rules, `› Ask Codex to do anything` placeholder, and `0 in · 0 out` status line as captured | fall-through to the marker |
 | `preview_codex_hint_row.bin` | codex 0.144.6, paste-derived from a 2026-07-20 sighting: working with `tab to queue message` below the composer, no status line | `codex:working` through the composer pin; no model prefix without one |
 | `preview_codex_approval.bin` | codex 0.144.6, paste-derived from a 2026-07-20 sighting: approval modal, composer and status line replaced by a numbered menu | `awaiting approval` synthesized by `codex:approval-menu` |
 | `preview_codex_reasoning.bin` | codex 0.147.0: status row with a reasoning phrase over an `• Explored` group and reply bullet; composer carrying text; no status line | header kept verbatim by `codex:working`; preceding `•`-headed rows excluded; no model prefix without a status line |
@@ -132,7 +138,7 @@ The versioned directories contain raw PTY streams from the official macOS arm64
 homes, `--no-daemon`, and a loopback Responses server supplying scripted
 replies. The 0.157.1 streams recorded alongside them were deleted on
 2026-10-10: nothing in the matchers was pinned by them alone, and 0.158.0 itself is
-behind the current release, 0.162.1.
+behind the current release, 0.174.0.
 
 - [`codex_0158_preview`](codex_0158_preview/README.md) covers working status,
   queued input, Shift-Left draft retrieval, completed-turn rejection by the
