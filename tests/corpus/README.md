@@ -79,17 +79,21 @@ structural tier, since its chrome is user-themeable, so these fixtures pin that
 nothing anchors on them and that the title tier carries omp's state. The titled
 fixtures reuse their untitled rows verbatim behind a title announce: `ESC]0;π >
 fix the parser BEL` for idle and `ESC]0;π ⠇ List files in current directory
-BEL` for working. Capture grok 1.0.50's title announce immediately after entry
-into the alternate screen. For these blocked states, title normalization is the
-only matching path. Use a same-width synthetic value for the header path to
-prevent a byte-for-byte match with the captured header.
+BEL` for working. In the grok fixtures with a title announce, place the title
+immediately after entry into the alternate screen. For grok's blocked states,
+title normalization is the only matching path. Use a same-width synthetic value
+for the header path to prevent a byte-for-byte match with the captured header.
+The three blocked-state fixtures were rebuilt on 2026-12-05 from grok 1.0.104
+screens rendered at 40×120, each paired with the title grok announced in that
+state; the spinner frame in each title is a representative braille frame. Their working-directory paths, in full and in grok's abbreviated header
+form, are replaced with same-width synthetic values in rows and titles; grok's
+chrome, prompts, clock times, and counters are verbatim.
 
 | Fixture | Scenario | Coverage |
 | --- | --- | --- |
 | `preview_claude_working.bin` | claude 2.1.296, captured 2026-10-10: spinner over the right-aligned `● high · /effort` hint row | `claude:spinner` extraction through an indented hint row |
-| `preview_claude_working_tool.bin` | body from 2.1.215, header transplanted from 2.1.296: spinner over an indented tool-attachment row | `claude:spinner`; the attachment row is not the action row |
-| `preview_claude_working_agent.bin` | claude 2.1.296, captured 2026-10-10: spinner over a backgrounded `⏺ Agent(…)` row and its `⎿` attachment, agent roster below the box | `claude:spinner`; the attachment is not the action row, the roster is outside the scan |
-| `preview_claude_action.bin` | claude 2.1.296, captured 2026-10-10: `⏺ Running 1 shell command…` above a `· Whisking… (9s · ↓ 261 tokens · thought for 2s)` spinner | `claude:action-row` preferred over the rotating verb; `thought for 2s` kept, tickers dropped |
+| `preview_claude_working_tool.bin` | body from 2.1.215, header transplanted from 2.1.296: spinner over an indented tool-attachment row | `claude:spinner` read below the attachment row |
+| `preview_claude_working_agent.bin` | claude 2.1.296, captured 2026-10-10: spinner over a backgrounded `⏺ Agent(…)` row and its `⎿` attachment, agent roster below the box | `claude:spinner` read below the attachment; the roster is outside the scan |
 | `preview_claude_approval.bin` | claude 2.1.296, captured 2026-10-10: Bash command approval dialog, input box replaced, four-option menu | `awaiting approval` synthesized by `claude:approval-menu` |
 | `preview_claude_idle.bin` | claude 2.1.296, captured 2026-10-10: launch state with the `Try "…"` placeholder, `/rc connecting…` on the header, no statusline rows yet | fall-through to the marker; the placeholder excluded from anchors |
 | `preview_claude_done.bin` | claude 2.1.296, captured 2026-10-10: finished turn (`✻ Sautéed for 17s · done 4:14 PM` in the body) with a typed draft in the box | fall-through; the ellipsis-less completion row is rejected as a foreign column-0 row |
@@ -119,9 +123,9 @@ prevent a byte-for-byte match with the captured header.
 | `preview_grok_idle.bin` | grok idle session | fall-through to the marker |
 | `preview_grok_splash.bin` | grok launch splash with resume hint above the box | fall-through; distinct views excluded from anchors |
 | `preview_grok_idle_titled.bin` | `preview_grok_idle.bin` plus a `Run ls -la list directory file names - grok` title announce | Strip `- grok` and render the session name through the title tier |
-| `preview_grok_permission.bin` | grok 1.0.50 permission prompt: `┃`-fenced option list in place of the input box; `⚠ Action Required - ⠸ - … - grok` title announce | Match the `⚠ Action Required` prefix and return `awaiting approval`; this fixture has no input-box anchor |
-| `preview_grok_plan_approval.bin` | grok 1.0.50 plan approval: `plan.md` panel, `◆ Waiting on plan approval` above the input box, `plan approval` border label, `⠦ - Running: Plan: Exit - … - grok` title announce | The `◆` probe row has no structural match; return `awaiting approval` from the title tier |
-| `preview_grok_question.bin` | grok 1.0.50 Ask tool: `┃`-fenced answer list in place of the input box; `⠼ - Running: Ask: … - grok` title announce | Match the `Running: Ask:` prefix and return `awaiting approval`; this fixture has no input-box anchor |
+| `preview_grok_permission.bin` | grok 1.0.104, captured 2026-12-05: Write permission prompt, `┃`-fenced option list in place of the input box; `⚠ Action required - ⠸ - Running Write … - … - grok` title announce | Match the `⚠ Action required` prefix and return `awaiting approval`; this fixture has no input-box anchor |
+| `preview_grok_plan_approval.bin` | grok 1.0.104, captured 2026-12-05: `plan.md` panel, `◆ Waiting for plan approval` above the input box, `plan approval` border label, `⠦ - Running Plan: Exit - … - grok` title announce | The `◆` probe row has no structural match; return `awaiting approval` from the title tier |
+| `preview_grok_question.bin` | grok 1.0.104, captured 2026-12-05: question tool, `┃`-fenced answer list in place of the input box; `⠼ - Waiting for answers: Do you prefer red or blue?… - … - grok` title announce | Match the `Waiting for answers: ` prefix and return `awaiting approval`; this fixture has no input-box anchor |
 | `preview_omp_idle.bin` | omp 18.8.7 idle: logo, tip, `π >` status band, `╰─` composer gutter | negative: no anchor on the band layout; fall-through to the floor tier, no marker for an inline UI |
 | `preview_omp_idle_titled.bin` | `preview_omp_idle.bin` after a `π > fix the parser` title announce | idle prefix stripped and `fix the parser` rendered in the primary-screen title tier |
 | `preview_omp_working.bin` | omp 18.8.7 mid tool call: `⎋ List files in current directory` working row, `⠇ 4s >` status band, composer gutter | negative: no anchor on the working row or band; fall-through to the floor tier |

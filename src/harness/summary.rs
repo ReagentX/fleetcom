@@ -31,8 +31,8 @@
 //! During normalization, omit spinner glyphs, elapsed counters, throughput data,
 //! and key hints; preserve the CLI's status text. Synthesize `awaiting approval`
 //! only for approval menus (Claude's dialog and Codex's modal), omp's `!` title
-//! (its only blocked signal), and grok's blocked titles (`⚠ Action Required`,
-//! `Running: Plan: Exit`, `Running: Ask: …`). For grok's blocked states, normalize
+//! (its only blocked signal), and grok's blocked titles (`⚠ Action required`,
+//! `Running Plan: Exit`, `Waiting for answers: …`). For grok's blocked states, normalize
 //! the announced title; no structural match exists for them. See `tests/corpus`
 //! for supported screen structures.
 
@@ -46,7 +46,7 @@ pub const AWAITING_APPROVAL: &str = "awaiting approval";
 /// adapter emits. List every emitted ID so the corpus test covers each classification.
 pub fn rule_reports_working(rule: &str) -> Option<bool> {
     match rule {
-        "claude:spinner" | "claude:action-row" | "codex:working" | "grok:spinner" => Some(true),
+        "claude:spinner" | "codex:working" | "grok:spinner" => Some(true),
         "claude:approval-menu"
         | "claude:waiting"
         | "codex:approval-menu"
@@ -201,17 +201,10 @@ fn claude_spinner_status(rows: &[String], top: usize) -> Option<(String, &'stati
             continue;
         }
         if let Some(verb) = spinner_text(row, |c| CLAUDE_SPINNER.contains(&c)) {
-            // Append the slow semantic tail from the spinner row's parenthetical to the
-            // selected head text.
+            // Append the slow semantic tail from the spinner row's parenthetical.
             let tail = claude_semantic_tail(row);
-            // Require a spinner as evidence of working state before preferring the
-            // concrete-action row over the rotating verb.
-            if let Some(action) = claude_action_row(rows, i) {
-                return Some((format!("{action}{tail}"), "claude:action-row"));
-            }
             return Some((format!("{verb}{tail}"), "claude:spinner"));
         }
-        // Action-row lookup applies only to ellipsis-terminated spinner rows.
         if let Some(waiting) = claude_waiting_text(row) {
             return Some((waiting, "claude:waiting"));
         }
@@ -269,18 +262,6 @@ fn claude_ticker_segment(seg: &str) -> bool {
                 && num.starts_with(|c: char| c.is_ascii_digit())
                 && num.chars().all(|c| c.is_ascii_digit() || c == '.')
         })
-}
-
-/// The concrete-action row above a confirmed spinner: skip the blank gap, probe exactly
-/// one row. Prefer a concrete action such as `⏺ Running 1 shell command…` over the
-/// spinner phrase, which is rotated per request. Require the `⏺` head and a single
-/// trailing `…`; reject `⏺ ok`-style reply rows. Otherwise, retain the spinner phrase.
-/// Do not scan further up: conversation content could be mistaken for status.
-fn claude_action_row(rows: &[String], spinner: usize) -> Option<String> {
-    let row = rows[..spinner].iter().rev().find(|r| !r.is_empty())?;
-    let text = row.strip_prefix("⏺ ")?.trim();
-    let tail = text.len().checked_sub('…'.len_utf8())?;
-    (text.find('…') == Some(tail)).then(|| text.to_string())
 }
 
 /// Match an approval selector only when the input box is absent: `❯ 1. …`
@@ -792,32 +773,35 @@ impl SummaryAdapter for GrokSummary {
         grok_border_label(&rows[bottom])
     }
 
-    /// Parse the raw `SetTitle` announcements from grok 1.0.50 before theme
-    /// processing. Captured forms:
+    /// Parse the raw `SetTitle` announcements from grok 1.0.104 before theme
+    /// processing. Captured forms, with `[ - {summary}]` present once the session is
+    /// named:
     /// - Splash: `grok`.
     /// - Idle: `{summary} - grok`.
-    /// - Working before the session is named: `{frame} - {status} - grok`.
-    /// - Working after the session is named: `{frame} - {status} - {summary} - grok`.
-    /// - Permission prompt: `⚠ Action Required - {frame} - {status}… - grok`.
+    /// - Working: `{frame} - {status}[ - {summary}] - grok`.
+    /// - Permission prompt: `⚠ Action required - {frame} - {status}…[ - {summary}] - grok`.
+    /// - Plan approval: `{frame} - Running Plan: Exit[ - {summary}] - grok`.
+    /// - Question: `{frame} - Waiting for answers: {question}…[ - {summary}] - grok`.
     ///
     /// Use the single braille character as the frame. Keep grok's live status phrase,
     /// including its own `…` truncation at roughly 40 columns. Read the session name
     /// from the summary segment.
     ///
     /// For the three blocked states, return [`AWAITING_APPROVAL`] and set `working` to
-    /// false. Match `⚠ Action Required` for permission prompts, `Running: Plan: Exit`
-    /// for plan approval, and the `Running: Ask: ` prefix for questions. For other
-    /// working titles, remove the frame and return the first status segment. For idle
-    /// titles, return the summary. Split on ` - ` between status and session name; keep
-    /// only the first segment after the frame, even when grok puts ` - ` inside its
-    /// status.
+    /// false: grok still puts a spinner frame in these titles. Match the
+    /// `⚠ Action required` prefix, the `Running Plan: Exit` status, and the
+    /// `Waiting for answers: ` status prefix exactly; `Waiting for response…` is an
+    /// ordinary working status. For other working titles, remove the frame and return
+    /// the first status segment. For idle titles, return the summary. Split on ` - `
+    /// between status and session name; keep only the first segment after the frame,
+    /// even when grok puts ` - ` inside its status.
     ///
     /// Return `None` for a title without the ` - grok` suffix, bare `grok`, or an
     /// empty status or summary. If normalization fails on grok's alternate screen,
     /// preserve the captured title verbatim.
     fn normalize_title(&self, title: &str) -> Option<(String, bool)> {
         let rest = title.strip_suffix(" - grok")?;
-        if rest.starts_with("⚠ Action Required") {
+        if rest.starts_with("⚠ Action required") {
             return Some((AWAITING_APPROVAL.to_string(), false));
         }
         let Some(working) = after_frame(rest, braille_frame).and_then(|r| r.strip_prefix("- "))
@@ -825,7 +809,7 @@ impl SummaryAdapter for GrokSummary {
             return (!rest.is_empty()).then(|| (rest.to_string(), false));
         };
         let status = working.find(" - ").map_or(working, |i| &working[..i]);
-        if status == "Running: Plan: Exit" || status.starts_with("Running: Ask: ") {
+        if status == "Running Plan: Exit" || status.starts_with("Waiting for answers: ") {
             return Some((AWAITING_APPROVAL.to_string(), false));
         }
         (!status.is_empty()).then(|| (status.to_string(), true))
@@ -884,9 +868,11 @@ fn grok_border_label(row: &str) -> Option<String> {
 
 /// omp title-only adapter. Read omp state from its OSC 0 title; do not parse its screen.
 /// Users can change the composer shape, symbol preset, and status-line segments, so
-/// avoid row matchers tied to one theme. Parse these unthemed, app-level title forms:
-/// `π >` when idle, `π > label` when idle with a session name, `π ⠋…⠏ label` while
-/// working, and `π ! label` while blocked.
+/// avoid row matchers tied to one theme. Parse these unthemed, app-level title forms
+/// from omp 19.4.5: `π > label` when idle, `π {frame} label` while working (a braille
+/// frame), and `π ! label` while blocked. The label is the session name, or the working
+/// directory's basename before one is set. With title state turned off
+/// (`tui.titleState=false`), omp announces `π: label` instead.
 pub struct OmpSummary;
 
 impl SummaryAdapter for OmpSummary {
@@ -913,10 +899,10 @@ impl SummaryAdapter for OmpSummary {
         };
         match sep {
             '>' => (!label.is_empty()).then(|| (label.to_string(), false)),
-            // `!` is omp's blocked state; the label is the task, not the
+            // `!` is omp's blocked state; the label names the session, not the
             // status, so it is dropped for parity with the other harnesses.
             '!' => Some((AWAITING_APPROVAL.to_string(), false)),
-            // Return no normalized label when a frame has no task text.
+            // Return no normalized label when a frame has no label text.
             f if braille_frame(f) => (!label.is_empty()).then(|| (label.to_string(), true)),
             _ => None,
         }

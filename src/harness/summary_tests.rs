@@ -9,7 +9,7 @@ use crate::{
     testutil::CORPUS_LINES,
 };
 
-/// The ten braille spinner frames codex and omp cycle through their titles.
+/// The ten braille spinner frames codex cycles through its titles.
 const BRAILLE_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 use crate::testutil::rows as rs;
@@ -136,10 +136,10 @@ fn select_routes_to_the_matching_adapter() {
     );
 }
 
-/// Preserve the spinner phrase, omit the elapsed/token parenthetical, and prefer the
-/// concrete-action row over the spinner when present.
+/// Preserve the spinner phrase and omit the elapsed/token parenthetical. Rows above the
+/// spinner never replace its phrase.
 #[test]
-fn claude_spinner_and_action_row() {
+fn claude_spinner_reads_below_tool_rows() {
     // Rows below the input box are outside the status scan.
     let mut spin = claude_screen(&["✻ Hashing… (6s · ↓ 87 tokens)"]);
     spin.push("  status".to_string());
@@ -148,31 +148,34 @@ fn claude_spinner_and_action_row() {
         Some(("Hashing…".to_string(), "claude:spinner"))
     );
 
-    let action = claude_screen(&[
+    // claude 2.1.337 mid-tool: the `⏺` head of the `<description> · 2s` row blinks, so
+    // cover both phases. The spinner is below the tool rows, with a tip attachment
+    // under it.
+    for head in ["⏺ ", "  "] {
+        let tool = claude_screen(&[
+            "❯ Use the Bash tool to run exactly: sleep 12 && echo hi".to_string(),
+            format!("{head}Waiting 12 seconds, then printing hi · 2s"),
+            "  ⎿  $ sleep 12 && echo hi (3s)".to_string(),
+            "     (ctrl+b to run in background)".to_string(),
+            "✽ Envisioning… (5s · ↓ 91 tokens)".to_string(),
+            "  ⎿  Tip: Set COLORTERM=truecolor for richer colors".to_string(),
+        ]);
+        assert_eq!(
+            ClaudeSummary.live_preview(&tool),
+            Some(("Envisioning…".to_string(), "claude:spinner")),
+            "{head:?}"
+        );
+    }
+
+    // Never read a `⏺`-headed ellipsis row above the spinner: claude 2.1.337 paints no
+    // status row there.
+    let above = claude_screen(&[
         "⏺ Running 1 shell command…",
         "",
         "· Hashing… (3s · ↓ 52 tokens)",
     ]);
     assert_eq!(
-        ClaudeSummary.live_preview(&action),
-        Some(("Running 1 shell command…".to_string(), "claude:action-row"))
-    );
-
-    // An indented attachment above the spinner is not the action row.
-    let attach = claude_screen(&[
-        "  Running 1 shell command…",
-        "  ⎿  $ sleep 5 && echo ok",
-        "✻ Hashing… (6s)",
-    ]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&attach),
-        Some(("Hashing…".to_string(), "claude:spinner"))
-    );
-
-    // A `⏺` reply row without a trailing ellipsis is not the action row.
-    let reply = claude_screen(&["⏺ ok", "", "✻ Hashing… (2s)"]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&reply),
+        ClaudeSummary.live_preview(&above),
         Some(("Hashing…".to_string(), "claude:spinner"))
     );
 }
@@ -234,28 +237,9 @@ fn claude_parenthetical_keeps_slow_segments_and_drops_tickers() {
     );
 }
 
-/// Use the action row as the head and append the semantic tail from the spinner row's
-/// parenthetical.
+/// Waiting rows return verbatim; malformed skeletons fail.
 #[test]
-fn claude_action_row_carries_the_spinner_rows_semantic_tail() {
-    let screen = claude_screen(&[
-        "⏺ Running 1 shell command…",
-        "",
-        "✻ Envisioning… (1m 8s · ↓ 2.1k tokens · thinking with high effort)",
-    ]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&screen),
-        Some((
-            "Running 1 shell command… · thinking with high effort".to_string(),
-            "claude:action-row"
-        ))
-    );
-}
-
-/// Waiting rows return verbatim; malformed skeletons fail and do not
-/// trigger an action-row lookup.
-#[test]
-fn claude_waiting_family_matches_the_skeleton_and_never_probes() {
+fn claude_waiting_family_matches_the_skeleton() {
     let spin = |row: &str| ClaudeSummary.live_preview(&claude_screen(&[row]));
     for row in [
         "✻ Waiting for 1 background agent to finish",
@@ -281,20 +265,6 @@ fn claude_waiting_family_matches_the_skeleton_and_never_probes() {
     ] {
         assert_eq!(spin(row), None, "{row:?}");
     }
-
-    // Waiting rows return without probing the action row above them.
-    let screen = claude_screen(&[
-        "⏺ Running 1 shell command…",
-        "",
-        "✻ Waiting for 1 background agent to finish",
-    ]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&screen),
-        Some((
-            "Waiting for 1 background agent to finish".to_string(),
-            "claude:waiting"
-        ))
-    );
 }
 
 /// Normalize every recognized frame to the same bare title text. Classify the resting
@@ -1422,7 +1392,7 @@ fn grok_status_shapes() {
     assert_eq!(GrokSummary.model_label(&plain), None);
 }
 
-/// Check each observed ` - `-joined title form from grok 1.0.50. Expect the session
+/// Check each observed ` - `-joined title form from grok 1.0.104. Expect the session
 /// name for idle titles, the first status segment with its frame removed and `working`
 /// set for active titles, and the blocked status for all three blocked forms. Require
 /// `None` for bare `grok` and titles without the suffix.
@@ -1468,19 +1438,43 @@ fn grok_title_segments_decode_state_and_status() {
     );
 
     // Identify permission prompts by the prefix; identify plan approval and
-    // questions from their status strings. A blocked agent is not working,
-    // whatever frame its title carries.
+    // questions from their status strings, with and without the session name. A
+    // blocked agent is not working, whatever frame its title carries.
     for title in [
-        "⚠ Action Required - ⠙ - Create junk/a.txt then remove the direct… - grok",
-        "⚠ Action Required - grok",
-        "⠹ - Running: Plan: Exit - Add verbose flag to main.rs - grok",
-        "⠼ - Running: Ask: Which greeting do you pre… - Ask preferred greeting hello versus hi - grok",
+        "⚠ Action required - ⠙ - Running Write `/Users/fixture/Project… - grok",
+        "⚠ Action required - ⠙ - Running Write `/Users/fixture/Project… - Create a.txt containing the word hi - grok",
+        "⚠ Action required - grok",
+        "⠹ - Running Plan: Exit - grok",
+        "⠹ - Running Plan: Exit - Create hello.txt containing hi - grok",
+        "⠼ - Waiting for answers: Do you prefer red or blue?… - grok",
+        "⠼ - Waiting for answers: Do you prefer red or blue?… - Create a.txt containing the word hi - grok",
     ] {
         assert_eq!(
             t(title),
             Some((AWAITING_APPROVAL.to_string(), false)),
             "{title:?}"
         );
+    }
+    // The working statuses around those prompts stay working.
+    for (title, status) in [
+        (
+            "⠋ - Waiting for response… - Create a.txt containing the word hi - grok",
+            "Waiting for response…",
+        ),
+        (
+            "⠋ - Preparing question… - Create a.txt containing the word hi - grok",
+            "Preparing question…",
+        ),
+        (
+            "⠋ - Preparing exit_plan_mode (2)… - Create hello.txt containing hi - grok",
+            "Preparing exit_plan_mode (2)…",
+        ),
+        (
+            "⠋ - Running Write `/Users/fixture/Project… - Create a.txt containing the word hi - grok",
+            "Running Write `/Users/fixture/Project…",
+        ),
+    ] {
+        assert_eq!(t(title), Some((status.to_string(), true)), "{title:?}");
     }
 
     // Return `None` for bare, foreign, suffix-less, and empty-status titles.
@@ -1506,8 +1500,8 @@ fn omp_title_separators_decode_state_and_label() {
         Some(("Fix the flaky test".to_string(), false))
     );
 
-    // Normalize every working frame to the same title and flag.
-    for frame in BRAILLE_FRAMES {
+    // Normalize every frame of omp 19.4.5's default spinner to the same title and flag.
+    for frame in ['⠙', '⠸', '⢰', '⣠', '⣄', '⡆', '⠇', '⠋'] {
         assert_eq!(
             OmpSummary.normalize_title(&format!("π {frame} Fix the flaky test")),
             Some(("Fix the flaky test".to_string(), true)),
@@ -1681,19 +1675,10 @@ fn corpus_positive_states_resolve_exactly() {
             "preview_claude_working_agent",
             include_bytes!("../../tests/corpus/preview_claude_working_agent.bin"),
             &ClaudeSummary,
-            // The `⎿ Backgrounded agent` attachment above the spinner is not an
-            // action row, and the roster below the box is outside the scan.
+            // The `⏺ Agent(…)` row and its `⎿` attachment above the spinner are not
+            // read, and the roster below the box is outside the scan.
             "Fable 5.1 (high) · Hashing…",
             "claude:spinner",
-        ),
-        Case(
-            "preview_claude_action",
-            include_bytes!("../../tests/corpus/preview_claude_action.bin"),
-            &ClaudeSummary,
-            // `thought for 2s` is kept from the spinner row; the elapsed and
-            // token tickers are dropped.
-            "Fable 5.1 (high) · Running 1 shell command… · thought for 2s",
-            "claude:action-row",
         ),
         Case(
             "preview_claude_approval",
@@ -1844,7 +1829,7 @@ fn corpus_positive_states_resolve_exactly() {
             false,
         ),
         // Exercise the title tier with the input box present and
-        // `◆ Waiting on plan approval` in the probe row.
+        // `◆ Waiting for plan approval` in the probe row.
         Titled(
             "preview_grok_plan_approval",
             include_bytes!("../../tests/corpus/preview_grok_plan_approval.bin"),
@@ -1894,7 +1879,6 @@ fn corpus_positive_states_resolve_exactly() {
 fn rule_reports_working_classifies_every_emitted_id() {
     let table = [
         ("claude:spinner", true),
-        ("claude:action-row", true),
         ("codex:working", true),
         ("grok:spinner", true),
         ("claude:approval-menu", false),

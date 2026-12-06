@@ -79,12 +79,12 @@ exec "$@"
 ///
 /// - `session_start`, `session_switch`, `session_branch`: the launch, an
 ///   in-TUI switch or `/fork`, and a branch into a new session. A new ID may
-///   be assigned during each operation. During a rewind, the ID is unchanged
+///   be assigned during each operation, including at launch when another live
+///   process holds the session's lease: omp 19.4.5 forks a continuation and
+///   reports its ID at `session_start`. During a rewind, the ID is unchanged
 ///   and none of these events is emitted.
-/// - `agent_end`: the end of every turn. Report two changes without dedicated
-///   events: session file creation after the first assistant message and,
-///   since 18.5.0, assignment of a new ID on the first write when the session
-///   lease is held by another live process.
+/// - `agent_end`: the end of every turn. Report session file creation after
+///   the first assistant message, which has no dedicated event.
 ///
 /// Report only an ID usable with `omp --resume`:
 ///
@@ -132,8 +132,8 @@ export default function (pi) {
   pi.on("session_start", (_e, ctx) => write(ctx, "session_start"));
   pi.on("session_switch", (_e, ctx) => write(ctx, "session_switch"));
   pi.on("session_branch", (_e, ctx) => write(ctx, "session_branch"));
-  // No dedicated event is emitted for a lease move or session file creation:
-  // report again after every turn.
+  // No dedicated event is emitted for session file creation: report again
+  // after every turn.
   pi.on("agent_end", (_e, ctx) => write(ctx, "agent_end"));
 }
 "#;
@@ -961,7 +961,8 @@ console.log(Object.keys(handlers).join(" "));
         fire("agent_end", "sub", OTHER, &session, Some(&cap));
         assert_eq!(captured().as_deref(), Some(ID));
 
-        // No event is emitted for a lease move; report the new ID after the turn.
+        // Report the session's current ID after every turn, even one that changed
+        // without an event.
         fire("agent_end", "main", OTHER, &session_file(OTHER), Some(&cap));
         assert_eq!(captured().as_deref(), Some(OTHER));
 

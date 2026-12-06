@@ -1,6 +1,6 @@
-//! An omp session ID cannot be pinned at launch: no `--session-id` flag is
-//! available, and an existing session is required for `--resume`. For live
-//! capture, load an extension to report the top-level ID on `session_start`,
+//! fleetcom does not pin an omp session ID at launch, though omp 19.4.2 added
+//! `--session-id`. `--resume` requires an existing session. For live capture,
+//! load an extension to report the top-level ID on `session_start`,
 //! `session_switch`, `session_branch`, and `agent_end`.
 //!
 //! Report only IDs usable with `omp --resume`. Skip sub-agent sessions:
@@ -22,8 +22,8 @@ impl Harness for Omp {
         ("omp", "--resume")
     }
 
-    /// Load the capture extension with `-e`. No session flag: omp has no
-    /// `--session-id`, so a pinned UUID could not be resumed.
+    /// Load the capture extension with `-e`. No session flag: fleetcom does not
+    /// pin omp IDs, so the ID comes from capture alone.
     fn overlay(&self, capture: &CapturePaths, _home: Option<&Path>) -> SpawnPlan {
         SpawnPlan {
             args: vec!["-e".into(), capture.omp_capture.clone().into_os_string()],
@@ -55,9 +55,9 @@ mod tests {
     /// The extension path from [`paths`].
     const EXTENSION: &str = "/tmp/Application Support/omp-capture.js";
 
-    /// For fresh launches, load only the extension: omp has no `--session-id`, so a minted
-    /// ID would not be resumable. For resumes, specify the conversation first. Set the
-    /// capture file in the environment in both cases.
+    /// For fresh launches, load only the extension and ignore the minted ID: fleetcom does
+    /// not pin omp IDs. For resumes, specify the conversation first. Set the capture file
+    /// in the environment in both cases.
     #[test]
     fn managed_argv_loads_the_extension_and_pins_nothing() {
         let fresh = plan(&Omp, &Intent::Fresh, Some(ID), &paths(), None);

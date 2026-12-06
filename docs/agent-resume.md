@@ -73,6 +73,8 @@ Validate hook captures and look up registry records using the task leader's PID.
 
 Live validation on 2026-10-04 was performed with Claude Code 2.1.289. With agent view enabled, after using `/fork`, `/background`, or Left arrow on an empty prompt, the capture file was written by a process other than the task. When rerunning with such an ID, the exit status was 1 with "… is running in the background. Run `claude attach <id>` …". After pressing Left arrow, the original ID was still in the registry; on rerun with that ID, a snapshot was reopened without the later turns. With `disableAgentView` in the overlay, no handoffs were observed. The sub-agent started through `/fork <directive>` was run in-process, and the same ID was present in the capture file, registry, and spawn-time metadata. The task's PID was stamped in the capture at startup and again after `/clear`.
 
+Live validation on 2026-12-05 was performed with Claude Code 2.1.337. Claude accepted the fresh-launch argv (`--session-id <uuid> --settings …`) and the resume argv (`--resume <uuid> --settings …`) unchanged. The `SessionStart` hook was invoked at startup (`"source": "startup"`), after `/clear` with a new ID and the same PID stamp, and on resume (`"source": "resume"`); the first line of each capture was the Claude process's PID. With `disableAgentView` in the overlay, pressing Left arrow on an empty prompt changed nothing: no process was started and the registry was unchanged. `/background` was reported as `Unknown command`, the sub-agent started through `/fork <directive>` was run in-process with the capture and registry IDs unchanged, and `/exit` ended the process with status 0. The registry record carried the validated keys, was updated with the new ID after `/clear`, and reported `waiting` with `"waitingFor": "permission prompt"` during a Bash permission dialog. For an unknown ID, "No conversation found with session ID: …" was reported with exit status 1. The handoff cases with agent view enabled were not re-run.
+
 ### `codex`
 
 You cannot choose a Codex ID at launch. Add these arguments for managed launches, after `resume <uuid>` when resuming; omit the notify override when capture is unavailable, as described below:
@@ -113,9 +115,11 @@ Live validation on 2026-12-05 was performed with codex-cli 0.174.0. Codex accept
 
 You can specify a Grok ID at launch, but cannot inject a live-capture channel. Pass `--session-id <uuid>` for a fresh launch or `--resume <uuid>` to resume. No overlay is added.
 
+Live validation on 2026-12-05 was performed with grok 1.0.104. The pinned `--session-id` was the session's real ID: its session directory, `~/.grok/sessions/<url-encoded cwd>/<id>/`, existed before the first prompt. With `--resume <id>`, the full conversation was restored, including a pinned session that was never prompted. For an unknown ID, "No saved copy of session … was found remotely" was reported with exit status 1 after about 0.4 s. Every session was run inside the task's process.
+
 ### `omp`
 
-You cannot pin an omp ID at launch: no `--session-id` flag is available, and an existing session is required for `--resume`. Load the extension on every managed launch without pinning an ID. To resume, pass `--resume <uuid>` before the extension argument:
+A managed launch does not pin an omp ID. omp 19.4.2 added `--session-id <uuid>`, which opens the session with that ID or starts one under it; `fleetcom` does not pass it and takes the ID from the extension's reports instead. `--resume` requires an existing session. Load the extension on every managed launch. To resume, pass `--resume <uuid>` before the extension argument:
 
 ```text
 -e <namespace>/omp-capture.js
@@ -126,7 +130,7 @@ Load the JavaScript module into the agent process through `-e`, appending it to 
 - The session is the top-level one: `ctx.agent.kind` is `"main"`. The same handlers are registered for sub-agent sessions, but you cannot resume a sub-agent by ID.
 - The session file exists on disk. It is created after the first assistant message.
 
-At `agent_end`, after every turn, report two changes without dedicated events: session file creation and, since omp 18.5.0, assignment of a new ID when the session lease is held by another live process.
+At `agent_end`, after every turn, report session file creation, which has no dedicated event. When another live omp process holds the lease of the session being opened, omp 19.4.5 forks a continuation at launch and reports its ID at `session_start`; the continuation's session header records the old ID as `continuationOf`, and a later `--resume` with the old ID opens the continuation.
 
 As a result:
 
@@ -136,6 +140,8 @@ As a result:
 Write each report to a temporary file beside the capture file, then rename it over the destination to avoid reads of partial payloads. Capture is best-effort: return immediately for an empty capture path and ignore write errors.
 
 Live validation on 2026-10-04 was performed with omp 18.6.1 and a local model. Nothing was written before the first prompt. At the first `agent_end`, the top-level session's ID was written, with its session file present on disk. The handlers were also invoked for a sub-agent at `session_start` and `agent_end`, with the sub-agent's own ID; the top-level ID was preserved in the capture. After `/fork`, the new ID was reported through `session_switch`. After a rewind through `/branch`, the session ID was unchanged and no event was emitted. When resuming a session already leased by another live process, a new ID was assigned at the first write and reported at the next `agent_end`. No `session_branch` event was observed; its handling was determined from the oh-my-pi source at `v18.6.1`.
+
+Live validation on 2026-12-05 was performed with omp 19.4.5, a free model, and an isolated agent directory. The extension was appended through `-e` without replacing your extensions, and resume, the sub-agent filter, and `/fork` reporting through `session_switch` were unchanged. A sub-agent's `agent_end` was emitted before the top-level session's; the top-level ID was preserved in the capture. When a session leased by another live process was opened, the new ID was reported at `session_start`, not at the next `agent_end` as on 18.6.1. For an unknown ID, `Session "<id>" not found.` was reported with exit status 1 after about 0.08 s.
 
 ## ID precedence
 
