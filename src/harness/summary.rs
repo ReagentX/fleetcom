@@ -154,8 +154,8 @@ impl SummaryAdapter for ClaudeSummary {
 }
 
 /// Match a full-width horizontal rule: at least 40 `─` characters after trimming.
-/// Exclude box borders and short inline rules. Claude's input box and, since
-/// 0.174.0, codex's composer are fenced by two full-width rules.
+/// Claude's input box is fenced by two such rules; [`claude_box_top`] scans the whole
+/// screen for them, so the floor excludes box borders and short inline rules.
 fn is_rule_row(row: &str) -> bool {
     let mut n = 0usize;
     for c in row.trim().chars() {
@@ -627,15 +627,20 @@ fn codex_status(rows: &[String], composer: usize) -> Option<(String, &'static st
     None
 }
 
-/// The composer's top rule: a column-0 full-width `─` row directly above the composer.
-/// Since 0.174.0 (#63741) codex queries the terminal's colours with `OSC 10;?` and
-/// `OSC 11;?` at startup and, when the query goes unanswered, fences the composer with
-/// a rule above and below. fleetcom's emulator never answers, so the rules are always drawn under
-/// fleetcom. A terminal that answers gets a filled background box with no rule row:
-/// the rule is optional, never required. Exempt only this one row: a rule anywhere
-/// else is a foreign row, and the walk stops there.
+/// The composer's top rule: a non-empty row of only `─`, from column 0, directly above
+/// the composer. Since 0.174.0 (#63741) codex queries the terminal's colours with
+/// `OSC 10;?` and `OSC 11;?` at startup and, when the query goes unanswered, fences the
+/// composer with a rule above and below. fleetcom's emulator never answers, so the rules
+/// are always drawn under fleetcom. A terminal that answers gets a filled background box
+/// with no rule row: the rule is optional, never required. Exempt only this one row: a
+/// rule anywhere else is a foreign row, and the walk stops there.
+///
+/// No length floor: codex draws the rule at the viewport width, and fleetcom sizes the
+/// PTY to the attached client, so a 39-column client gets a 39-`─` rule. Position, not
+/// length, identifies it; [`is_rule_row`]'s 40-`─` floor would drop the exemption below
+/// 40 columns and end the walk at the rule.
 fn codex_composer_rule(row: &str) -> bool {
-    row.starts_with('─') && is_rule_row(row)
+    !row.is_empty() && row.chars().all(|c| c == '─')
 }
 
 /// `  Worked for 1s • 4:19 PM` → `Worked for 1s`: the completion row codex

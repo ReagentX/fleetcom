@@ -1002,15 +1002,12 @@ fn codex_status_walks_past_queued_message_blocks() {
     assert_eq!(deep(11), None, "eleven exhaust it");
 }
 
-/// Place `above` over the 0.174.0 chrome: composer, status line, and footer. With
-/// `ruled`, fence the composer with the full-width rules codex draws when its colour
-/// query goes unanswered; without, leave the blank rows of the filled-box layout.
-fn codex_chrome(above: &[&str], ruled: bool) -> Vec<String> {
-    let fence = if ruled {
-        "─".repeat(120)
-    } else {
-        String::new()
-    };
+/// Place `above` over the 0.174.0 chrome: composer, status line, and footer. Fence the
+/// composer with `fence`-column rules, the viewport-width rules codex draws when its
+/// colour query goes unanswered; a `fence` of 0 leaves the blank rows of the filled-box
+/// layout.
+fn codex_chrome(above: &[&str], fence: usize) -> Vec<String> {
+    let fence = "─".repeat(fence);
     let mut rows = rs(above);
     rows.extend([
         fence.clone(),
@@ -1022,8 +1019,8 @@ fn codex_chrome(above: &[&str], ruled: bool) -> Vec<String> {
     rows
 }
 
-/// Every status shape reads identically with the composer's rules present or absent,
-/// and the bottom rule leaves the model label readable.
+/// Every status shape reads identically with the composer's rules present at any
+/// viewport width or absent, and the bottom rule leaves the model label readable.
 #[test]
 fn codex_status_reads_through_the_composer_rules() {
     let working = |text: &str| Some((text.to_string(), "codex:working"));
@@ -1064,13 +1061,14 @@ fn codex_status_reads_through_the_composer_rules() {
         ),
     ];
     for (above, want) in cases {
-        for ruled in [true, false] {
-            let rows = codex_chrome(above, ruled);
-            assert_eq!(CodexSummary.live_preview(&rows), want, "{above:?} {ruled}");
+        // 39 columns sits below `is_rule_row`'s floor; 0 is the unruled layout.
+        for fence in [120, 39, 1, 0] {
+            let rows = codex_chrome(above, fence);
+            assert_eq!(CodexSummary.live_preview(&rows), want, "{above:?} {fence}");
             assert_eq!(
                 CodexSummary.model_label(&rows).as_deref(),
                 Some("GPT-6.1-Sol high"),
-                "{above:?} {ruled}"
+                "{above:?} {fence}"
             );
         }
     }
@@ -1079,14 +1077,14 @@ fn codex_status_reads_through_the_composer_rules() {
     let mut deep = vec!["• Working (0s • esc to interrupt)"];
     deep.extend(["  └ line"; 10]);
     assert_eq!(
-        CodexSummary.live_preview(&codex_chrome(&deep, true)),
+        CodexSummary.live_preview(&codex_chrome(&deep, 120)),
         working("Working")
     );
 }
 
-/// Exempt only one full-width column-0 rule directly above the composer. Any other
-/// column-0 rule is a foreign row, and the walk stops there: a second rule, a rule
-/// with a blank row before the composer, a short rule, and a labeled separator.
+/// Exempt only one column-0 rule directly above the composer. Any other column-0 rule
+/// is a foreign row, and the walk stops there: a second rule, a rule with a blank row
+/// before the composer, and a labeled separator.
 #[test]
 fn codex_status_exempts_only_the_composer_top_rule() {
     let rule = "─".repeat(120);
@@ -1097,7 +1095,6 @@ fn codex_status_exempts_only_the_composer_top_rule() {
             "blank before the composer",
             vec![rule.clone(), String::new()],
         ),
-        ("short", vec!["─".repeat(39)]),
         (
             "labeled",
             vec![format!("─ Worked for 1m 05s {}", "─".repeat(100))],
