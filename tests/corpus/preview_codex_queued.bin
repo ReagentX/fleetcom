@@ -1,6 +1,6 @@
 [?1049h[2J[H
-  >_ OpenAI Codex (v0.162.1)
-     /Users/fleet-pilot/Projects/fixture-sources/pty/codex-cli-0-162-1/…/scratchpad/codex-work
+  >_ OpenAI Codex (v0.174.0)
+     /Users/fleet-pilot/Projects/fixture-sources/codex-cli-0-174/codex-probe
 
   To get started, describe a task or try one of these commands:
 
@@ -11,30 +11,30 @@
   /review - review any changes and find issues
 
 
-› Run the shell command sleep 25 and then say done.
+› Reply with the word ok and nothing else.
 
 
-• I’ll run sleep 25 now.
+• ok
+
+  Worked for 1s • 6:40 PM
 
 
+› Run the shell command: sleep 15 ; then reply with the word done.
 
 
+• I’ll run sleep 15, then reply.
+
+    ▸ Running sleep 15
 
 
-
-
-
-
-
-
-• Working (10s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+• Working (8s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
 
 • Queued follow-up inputs
-  ↳ Also tell me the current year.
+  ↳ Then reply ok.
     ⇧← edit last queued message
 
-
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 › Ask Codex to do anything
-
-  GPT-6-Luna max · 0 in · 0 out
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.1-Sol high · 7.25K used · 20.6K in · 5 out
   ← for agents · ? for shortcuts

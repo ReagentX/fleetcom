@@ -31,8 +31,8 @@
 //! During normalization, omit spinner glyphs, elapsed counters, throughput data,
 //! and key hints; preserve the CLI's status text. Synthesize `awaiting approval`
 //! only for approval menus (Claude's dialog and Codex's modal), omp's `!` title
-//! (its only blocked signal), and grok's blocked titles (`⚠ Action Required`,
-//! `Running: Plan: Exit`, `Running: Ask: …`). For grok's blocked states, normalize
+//! (its only blocked signal), and grok's blocked titles (`⚠ Action required`,
+//! `Running Plan: Exit`, `Waiting for answers: …`). For grok's blocked states, normalize
 //! the announced title; no structural match exists for them. See `tests/corpus`
 //! for supported screen structures.
 
@@ -46,7 +46,7 @@ pub const AWAITING_APPROVAL: &str = "awaiting approval";
 /// adapter emits. List every emitted ID so the corpus test covers each classification.
 pub fn rule_reports_working(rule: &str) -> Option<bool> {
     match rule {
-        "claude:spinner" | "claude:action-row" | "codex:working" | "grok:spinner" => Some(true),
+        "claude:spinner" | "codex:working" | "grok:spinner" => Some(true),
         "claude:approval-menu"
         | "claude:waiting"
         | "codex:approval-menu"
@@ -154,8 +154,9 @@ impl SummaryAdapter for ClaudeSummary {
 }
 
 /// Match a full-width horizontal rule: at least 40 `─` characters after trimming.
-/// Exclude box borders and short inline rules. Claude's input box is fenced
-/// by two full-width rules.
+/// Search the whole screen for the two rules around Claude's input box in
+/// [`claude_box_top`]. Require at least 40 characters to exclude box borders and short
+/// inline rules.
 fn is_rule_row(row: &str) -> bool {
     let mut n = 0usize;
     for c in row.trim().chars() {
@@ -201,17 +202,10 @@ fn claude_spinner_status(rows: &[String], top: usize) -> Option<(String, &'stati
             continue;
         }
         if let Some(verb) = spinner_text(row, |c| CLAUDE_SPINNER.contains(&c)) {
-            // Append the slow semantic tail from the spinner row's parenthetical to the
-            // selected head text.
+            // Append the slow semantic tail from the spinner row's parenthetical.
             let tail = claude_semantic_tail(row);
-            // Require a spinner as evidence of working state before preferring the
-            // concrete-action row over the rotating verb.
-            if let Some(action) = claude_action_row(rows, i) {
-                return Some((format!("{action}{tail}"), "claude:action-row"));
-            }
             return Some((format!("{verb}{tail}"), "claude:spinner"));
         }
-        // Action-row lookup applies only to ellipsis-terminated spinner rows.
         if let Some(waiting) = claude_waiting_text(row) {
             return Some((waiting, "claude:waiting"));
         }
@@ -269,18 +263,6 @@ fn claude_ticker_segment(seg: &str) -> bool {
                 && num.starts_with(|c: char| c.is_ascii_digit())
                 && num.chars().all(|c| c.is_ascii_digit() || c == '.')
         })
-}
-
-/// The concrete-action row above a confirmed spinner: skip the blank gap, probe exactly
-/// one row. Prefer a concrete action such as `⏺ Running 1 shell command…` over the
-/// spinner phrase, which is rotated per request. Require the `⏺` head and a single
-/// trailing `…`; reject `⏺ ok`-style reply rows. Otherwise, retain the spinner phrase.
-/// Do not scan further up: conversation content could be mistaken for status.
-fn claude_action_row(rows: &[String], spinner: usize) -> Option<String> {
-    let row = rows[..spinner].iter().rev().find(|r| !r.is_empty())?;
-    let text = row.strip_prefix("⏺ ")?.trim();
-    let tail = text.len().checked_sub('…'.len_utf8())?;
-    (text.find('…') == Some(tail)).then(|| text.to_string())
 }
 
 /// Match an approval selector only when the input box is absent: `❯ 1. …`
@@ -368,9 +350,10 @@ const CODEX_STATUS_WINDOW: usize = 10;
 /// Codex summary adapter for the inline UI on the primary screen and the
 /// fullscreen transcript on the alternate screen, with the same matchers on
 /// either screen. Anchor at the composer: the bottom-most column-0 prompt-glyph
-/// row that is not a modal selector. Scan above it for status rows, stopping at
-/// the first foreign row. Check for an approval modal first, with the composer
-/// absent. Also check below the composer for a status line or indented hints.
+/// row that is not a modal selector. Scan above it for status rows, past the
+/// composer's top rule when present, stopping at the first foreign row. Check
+/// for an approval modal first, with the composer absent. Also check below the
+/// composer for a status line or indented hints.
 pub struct CodexSummary;
 
 impl SummaryAdapter for CodexSummary {
@@ -386,19 +369,23 @@ impl SummaryAdapter for CodexSummary {
         codex_model_label(rows)
     }
 
-    /// Codex 0.162.1 titles the terminal `[head ]summary | cwd`, where `cwd` is
-    /// the working directory's basename and `head` is a braille frame or the
-    /// blocked blink `[ . ] `/`[ ! ] `. Across one turn the title reads
-    /// `codex-work` at startup, `⠴ ⠴ | codex-work` for the first seconds of
-    /// the turn (the summary is a frame placeholder until the turn is named),
-    /// `⠙ Count to twenty slowly | codex-work` while working, and `Count to
-    /// twenty slowly | codex-work` after. Return the summary, split at the last
-    /// ` | `, with `working` set for a frame head; fold the blink to its
-    /// `[ ! ] ` phase. Return `None` for the bare cwd (rendered verbatim on the
-    /// alternate screen)
-    /// and for a placeholder or empty summary: the working signal is lost for
-    /// the placeholder seconds rather than a frame rendering as text. A headed
-    /// title without ` | ` is all summary.
+    /// Parse Codex terminal titles as `[head ]summary | cwd`: `cwd` for the working
+    /// directory's basename, `summary` for the session name, and `head` for a braille
+    /// frame or the blocked blink `[ . ] `/`[ ! ] `. No placeholder summary has been used
+    /// since 0.164 (#55324). Observed titles across a first turn on 0.174.0:
+    ///
+    /// - Startup: `codex-work`.
+    /// - Working, before session naming: `⠙ codex-work`.
+    /// - Working, after session naming: `⠹ Count to twenty slowly | codex-work`.
+    /// - At rest: `Count to twenty slowly | codex-work`.
+    /// - Blocked: `[ . ] Action Required | Count to twenty slowly | codex-work`,
+    ///   alternating with `[ ! ] `.
+    ///
+    /// Split at the last ` | ` and return the summary. Set `working` for a frame
+    /// head; fold the blocked blink to its `[ ! ] ` phase. Return `None` for the
+    /// bare cwd (rendered verbatim on the alternate screen) and an empty summary.
+    /// For a headed title without ` | `, use the entire text after the head as the
+    /// summary: normalize `⠙ codex-work` to the cwd basename with `working` set.
     fn normalize_title(&self, title: &str) -> Option<(String, bool)> {
         let frame = after_frame(title, braille_frame);
         let blink = title
@@ -410,11 +397,8 @@ impl SummaryAdapter for CodexSummary {
             None if frame.is_some() || blink.is_some() => rest,
             None => return None,
         };
-        let mut chars = summary.chars();
-        match chars.next() {
-            None => return None,
-            Some(c) if braille_frame(c) && chars.next().is_none() => return None,
-            Some(_) => {}
+        if summary.is_empty() {
+            return None;
         }
         let text = if blink.is_some() {
             format!("[ ! ] {summary}")
@@ -586,10 +570,10 @@ fn codex_model_with_reasoning(item: &str) -> bool {
 
 /// The composer: the bottom-most column-0 [`CODEX_PROMPT`] row that is not a modal
 /// selector. The row is the glyph alone or the glyph and a space. Rows below it are
-/// tolerated, never required: blank rows, indented affordance hints (`tab to queue
-/// message`), or the status line. Hints may be painted below the composer without a
-/// status line. Prefer the bottom-most glyph: the same glyph is present in prompt
-/// echoes above the composer in scrollback.
+/// tolerated, never required: blank rows, the composer's bottom rule, indented
+/// affordance hints (`tab to queue message`), or the status line. Hints may be
+/// painted below the composer without a status line. Prefer the bottom-most glyph:
+/// the same glyph is present in prompt echoes above the composer in scrollback.
 fn codex_composer(rows: &[String]) -> Option<usize> {
     rows.iter().rposition(|r| {
         let mut chars = r.chars();
@@ -599,9 +583,10 @@ fn codex_composer(rows: &[String]) -> Option<usize> {
     })
 }
 
-/// Walk up from the composer through the status region: blanks and indented rows
-/// (tool-output attachments like `└ ok`, wrapped continuations) are skipped,
-/// [`CODEX_QUEUED_HEADS`] are walked past, then inspect the first other column-0 row.
+/// Walk up from the composer through the status region: skip the composer's top rule
+/// ([`codex_composer_rule`]), blanks, indented rows (tool-output attachments like
+/// `└ ok`, wrapped continuations), and [`CODEX_QUEUED_HEADS`], then inspect the first
+/// other column-0 row.
 /// Extract only [`codex_worked`], [`codex_status_head`], or `• Ran ` shapes; stop at
 /// any other column-0 row (a reply bullet, a `⚠` notice, a turn separator): `• Ran`
 /// rows from prior turns are retained in scrollback; skip past an unknown row to
@@ -609,10 +594,14 @@ fn codex_composer(rows: &[String]) -> Option<usize> {
 /// indented, so it is tested before the indentation skip. `• Ran ` is tested before
 /// the status head, which is matched on structure, not on a literal verb.
 fn codex_status(rows: &[String], composer: usize) -> Option<(String, &'static str)> {
+    let top = match composer.checked_sub(1) {
+        Some(above) if codex_composer_rule(&rows[above]) => above,
+        _ => composer,
+    };
     // Indented rows crossed since the last column-0 row. Exclude rows below a queued
     // head from the count to avoid exhausting the window on a deep queue.
     let mut indented = 0usize;
-    for row in rows[..composer].iter().rev() {
+    for row in rows[..top].iter().rev() {
         if row.is_empty() {
             continue;
         }
@@ -643,9 +632,24 @@ fn codex_status(rows: &[String], composer: usize) -> Option<(String, &'static st
     None
 }
 
-/// `  Worked for 1s • 4:19 PM` → `Worked for 1s`: the completion row codex
-/// 0.162.1 paints under the last reply, indented like an attachment. Require
-/// the ` • ` before the clock time: `Worked for` alone is conversation prose.
+/// Match the composer's top rule: a non-empty row of only `─`, from column 0, directly
+/// above the composer. Since 0.174.0 (#63741), terminal colours are queried at startup
+/// with `OSC 10;?` and `OSC 11;?`. Without a response, the composer is fenced by a rule
+/// above and below. Under fleetcom, no response is sent, so always expect rules. With
+/// a response, expect a filled background box without rules. Accept either layout.
+/// Exempt only the rule directly above the composer; stop at a rule anywhere else.
+///
+/// Require no minimum length: for a PTY sized to the attached client, expect
+/// viewport-width rules, including 39 `─` characters at 39 columns. Identify
+/// the rule by position. Do not apply [`is_rule_row`]'s 40-character minimum here:
+/// below 40 columns, we would stop at the composer's rule instead of reading past it.
+fn codex_composer_rule(row: &str) -> bool {
+    !row.is_empty() && row.chars().all(|c| c == '─')
+}
+
+/// `  Worked for 1s • 4:19 PM` → `Worked for 1s`: match the completion row under the
+/// last reply of a turn without tool calls, indented like an attachment. Require
+/// the ` • ` before the clock time to distinguish status from `Worked for` in prose.
 fn codex_worked(row: &str) -> Option<String> {
     let (duration, _) = row
         .trim_start()
@@ -777,32 +781,35 @@ impl SummaryAdapter for GrokSummary {
         grok_border_label(&rows[bottom])
     }
 
-    /// Parse the raw `SetTitle` announcements from grok 1.0.50 before theme
-    /// processing. Captured forms:
+    /// Parse the raw `SetTitle` announcements from grok 1.0.104 before theme
+    /// processing. Captured forms, with `[ - {summary}]` present once the session is
+    /// named:
     /// - Splash: `grok`.
     /// - Idle: `{summary} - grok`.
-    /// - Working before the session is named: `{frame} - {status} - grok`.
-    /// - Working after the session is named: `{frame} - {status} - {summary} - grok`.
-    /// - Permission prompt: `⚠ Action Required - {frame} - {status}… - grok`.
+    /// - Working: `{frame} - {status}[ - {summary}] - grok`.
+    /// - Permission prompt: `⚠ Action required - {frame} - {status}…[ - {summary}] - grok`.
+    /// - Plan approval: `{frame} - Running Plan: Exit[ - {summary}] - grok`.
+    /// - Question: `{frame} - Waiting for answers: {question}…[ - {summary}] - grok`.
     ///
     /// Use the single braille character as the frame. Keep grok's live status phrase,
     /// including its own `…` truncation at roughly 40 columns. Read the session name
     /// from the summary segment.
     ///
     /// For the three blocked states, return [`AWAITING_APPROVAL`] and set `working` to
-    /// false. Match `⚠ Action Required` for permission prompts, `Running: Plan: Exit`
-    /// for plan approval, and the `Running: Ask: ` prefix for questions. For other
-    /// working titles, remove the frame and return the first status segment. For idle
-    /// titles, return the summary. Split on ` - ` between status and session name; keep
-    /// only the first segment after the frame, even when grok puts ` - ` inside its
-    /// status.
+    /// false despite the spinner frame in these titles. Match the
+    /// `⚠ Action required` prefix, the `Running Plan: Exit` status, and the
+    /// `Waiting for answers: ` status prefix exactly; `Waiting for response…` is an
+    /// ordinary working status. For other working titles, remove the frame and return
+    /// the first status segment. For idle titles, return the summary. Split on ` - `
+    /// between status and session name; keep only the first segment after the frame,
+    /// even with ` - ` inside the status.
     ///
     /// Return `None` for a title without the ` - grok` suffix, bare `grok`, or an
     /// empty status or summary. If normalization fails on grok's alternate screen,
     /// preserve the captured title verbatim.
     fn normalize_title(&self, title: &str) -> Option<(String, bool)> {
         let rest = title.strip_suffix(" - grok")?;
-        if rest.starts_with("⚠ Action Required") {
+        if rest.starts_with("⚠ Action required") {
             return Some((AWAITING_APPROVAL.to_string(), false));
         }
         let Some(working) = after_frame(rest, braille_frame).and_then(|r| r.strip_prefix("- "))
@@ -810,7 +817,7 @@ impl SummaryAdapter for GrokSummary {
             return (!rest.is_empty()).then(|| (rest.to_string(), false));
         };
         let status = working.find(" - ").map_or(working, |i| &working[..i]);
-        if status == "Running: Plan: Exit" || status.starts_with("Running: Ask: ") {
+        if status == "Running Plan: Exit" || status.starts_with("Waiting for answers: ") {
             return Some((AWAITING_APPROVAL.to_string(), false));
         }
         (!status.is_empty()).then(|| (status.to_string(), true))
@@ -869,9 +876,11 @@ fn grok_border_label(row: &str) -> Option<String> {
 
 /// omp title-only adapter. Read omp state from its OSC 0 title; do not parse its screen.
 /// Users can change the composer shape, symbol preset, and status-line segments, so
-/// avoid row matchers tied to one theme. Parse these unthemed, app-level title forms:
-/// `π >` when idle, `π > label` when idle with a session name, `π ⠋…⠏ label` while
-/// working, and `π ! label` while blocked.
+/// avoid row matchers tied to one theme. Parse these unthemed, app-level title forms
+/// from omp 19.4.5: `π > label` when idle, `π {frame} label` while working (a braille
+/// frame), and `π ! label` while blocked. The label is the session name, or the working
+/// directory's basename before one is set. With title state turned off
+/// (`tui.titleState=false`), expect `π: label` instead.
 pub struct OmpSummary;
 
 impl SummaryAdapter for OmpSummary {
@@ -898,10 +907,10 @@ impl SummaryAdapter for OmpSummary {
         };
         match sep {
             '>' => (!label.is_empty()).then(|| (label.to_string(), false)),
-            // `!` is omp's blocked state; the label is the task, not the
-            // status, so it is dropped for parity with the other harnesses.
+            // For omp's `!` blocked state, drop the session name and use the shared
+            // approval status for parity with the other harnesses.
             '!' => Some((AWAITING_APPROVAL.to_string(), false)),
-            // Return no normalized label when a frame has no task text.
+            // Return no normalized label for a frame without label text.
             f if braille_frame(f) => (!label.is_empty()).then(|| (label.to_string(), true)),
             _ => None,
         }

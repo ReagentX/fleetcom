@@ -578,11 +578,11 @@ fn remove_deletes_the_capture_file_under_the_spawn_root() {
     );
 }
 
-/// For a `codex` spawn, add `notify=[...]` with the executable capture script, then the
-/// embedded-mode override. Set `FLEETCOM_BINARY` to this process's executable for
+/// For a `codex` spawn, add the embedded-mode flag, then `notify=[...]` with the executable
+/// capture script. Set `FLEETCOM_BINARY` to this process's executable for
 /// validation from the script.
 #[test]
-fn spawn_codex_installs_the_notify_and_embedded_overrides() {
+fn spawn_codex_installs_the_embedded_flag_and_notify_override() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("cap_codex");
     let (bin, runtime) = (dir.join("bin"), dir.join("run"));
@@ -606,10 +606,11 @@ fn spawn_codex_installs_the_notify_and_embedded_overrides() {
         .and_then(|t| t.strip_suffix("\"]"))
         .unwrap_or_else(|| panic!("malformed notify override: {:?}", argv[ci + 1]));
     assert_eq!(
-        argv[ci + 2..],
-        ["-c", "features.daemon_auto_start=false"],
-        "the embedded-mode override must follow the notify override"
+        argv[..ci],
+        ["--no-daemon"],
+        "the embedded-mode flag must precede the notify override"
     );
+    assert_eq!(argv.len(), ci + 2, "nothing may follow the notify override");
     let meta = std::fs::metadata(script).expect("the notify program must exist");
     assert!(
         meta.permissions().mode() & 0o111 != 0,
@@ -1380,7 +1381,7 @@ fn home_only_launch_env_targets_the_clients_dot_codex() {
     let argv = wait_argv(&mut s, &dir.join("argv"));
     assert_eq!(
         argv,
-        ["-c", "features.daemon_auto_start=false"],
+        ["--no-daemon"],
         "the guard must read <home>/.codex/config.toml and inject only embedded mode"
     );
     let id = s.tasks[0].id;
@@ -1573,7 +1574,7 @@ fn config_toml_notify_chains_through_the_injected_script() {
 }
 
 /// For an unrepresentable `notify` value, disable capture injection, include only the
-/// embedded override, and report the reason. With the assignment commented out, inject
+/// embedded-mode flag, and report the reason. With the assignment commented out, inject
 /// capture again without a notice.
 #[test]
 fn unrepresentable_config_notify_suppresses_injection() {
@@ -1599,7 +1600,7 @@ fn unrepresentable_config_notify_suppresses_injection() {
     let argv = wait_argv(&mut s, &dir.join("argv"));
     assert_eq!(
         argv,
-        ["-c", "features.daemon_auto_start=false"],
+        ["--no-daemon"],
         "fleetcom must preserve an unrepresentable notify and inject only embedded mode"
     );
 
@@ -2088,9 +2089,9 @@ fn load_reports_a_missing_agent_and_loads_the_rest() {
     assert_sole_notice(s.drain(), "grok not found on PATH");
 }
 
-/// With capture disabled, a rerun places `resume <id>` before the embedded override and
-/// repeats the capture notice. The launch's own notice and embedded-only argv are pinned by
-/// `unrepresentable_config_notify_suppresses_injection`.
+/// With capture disabled, place `resume <id>` before the embedded-mode flag on rerun and
+/// repeat the capture notice. Check the launch notice and embedded-only argv separately
+/// in `unrepresentable_config_notify_suppresses_injection`.
 #[test]
 fn managed_codex_reports_the_capture_notice_and_leads_a_rerun_with_resume() {
     let dir = scratch("managed_codex");
@@ -2129,7 +2130,7 @@ fn managed_codex_reports_the_capture_notice_and_leads_a_rerun_with_resume() {
     assert_sole_notice(s.drain(), "capture unavailable");
     assert_eq!(
         wait_argv(&mut s, &dir.join("argv")),
-        ["resume", CAP_ID, "-c", "features.daemon_auto_start=false"]
+        ["resume", CAP_ID, "--no-daemon"]
     );
     assert_eq!(s.tasks[0].resume_id.as_deref(), Some(CAP_ID));
 }

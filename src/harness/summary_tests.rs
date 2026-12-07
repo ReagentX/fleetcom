@@ -9,7 +9,7 @@ use crate::{
     testutil::CORPUS_LINES,
 };
 
-/// The ten braille spinner frames codex and omp cycle through their titles.
+/// Ten braille spinner frames used in codex terminal titles.
 const BRAILLE_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 use crate::testutil::rows as rs;
@@ -136,10 +136,10 @@ fn select_routes_to_the_matching_adapter() {
     );
 }
 
-/// Preserve the spinner phrase, omit the elapsed/token parenthetical, and prefer the
-/// concrete-action row over the spinner when present.
+/// Preserve the spinner phrase and omit the elapsed/token parenthetical. Do not
+/// substitute text from above the spinner.
 #[test]
-fn claude_spinner_and_action_row() {
+fn claude_spinner_reads_below_tool_rows() {
     // Rows below the input box are outside the status scan.
     let mut spin = claude_screen(&["✻ Hashing… (6s · ↓ 87 tokens)"]);
     spin.push("  status".to_string());
@@ -148,31 +148,34 @@ fn claude_spinner_and_action_row() {
         Some(("Hashing…".to_string(), "claude:spinner"))
     );
 
-    let action = claude_screen(&[
+    // Cover both blink phases of `⏺` before `<description> · 2s`, as observed during
+    // a tool call in claude 2.1.337. Place the spinner below the tool rows and a tip
+    // attachment below the spinner.
+    for head in ["⏺ ", "  "] {
+        let tool = claude_screen(&[
+            "❯ Use the Bash tool to run exactly: sleep 12 && echo hi".to_string(),
+            format!("{head}Waiting 12 seconds, then printing hi · 2s"),
+            "  ⎿  $ sleep 12 && echo hi (3s)".to_string(),
+            "     (ctrl+b to run in background)".to_string(),
+            "✽ Envisioning… (5s · ↓ 91 tokens)".to_string(),
+            "  ⎿  Tip: Set COLORTERM=truecolor for richer colors".to_string(),
+        ]);
+        assert_eq!(
+            ClaudeSummary.live_preview(&tool),
+            Some(("Envisioning…".to_string(), "claude:spinner")),
+            "{head:?}"
+        );
+    }
+
+    // Never read a `⏺`-headed ellipsis row above the spinner: no status row was
+    // observed there in claude 2.1.337.
+    let above = claude_screen(&[
         "⏺ Running 1 shell command…",
         "",
         "· Hashing… (3s · ↓ 52 tokens)",
     ]);
     assert_eq!(
-        ClaudeSummary.live_preview(&action),
-        Some(("Running 1 shell command…".to_string(), "claude:action-row"))
-    );
-
-    // An indented attachment above the spinner is not the action row.
-    let attach = claude_screen(&[
-        "  Running 1 shell command…",
-        "  ⎿  $ sleep 5 && echo ok",
-        "✻ Hashing… (6s)",
-    ]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&attach),
-        Some(("Hashing…".to_string(), "claude:spinner"))
-    );
-
-    // A `⏺` reply row without a trailing ellipsis is not the action row.
-    let reply = claude_screen(&["⏺ ok", "", "✻ Hashing… (2s)"]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&reply),
+        ClaudeSummary.live_preview(&above),
         Some(("Hashing…".to_string(), "claude:spinner"))
     );
 }
@@ -234,28 +237,9 @@ fn claude_parenthetical_keeps_slow_segments_and_drops_tickers() {
     );
 }
 
-/// Use the action row as the head and append the semantic tail from the spinner row's
-/// parenthetical.
+/// Return waiting rows verbatim; reject malformed skeletons.
 #[test]
-fn claude_action_row_carries_the_spinner_rows_semantic_tail() {
-    let screen = claude_screen(&[
-        "⏺ Running 1 shell command…",
-        "",
-        "✻ Envisioning… (1m 8s · ↓ 2.1k tokens · thinking with high effort)",
-    ]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&screen),
-        Some((
-            "Running 1 shell command… · thinking with high effort".to_string(),
-            "claude:action-row"
-        ))
-    );
-}
-
-/// Waiting rows return verbatim; malformed skeletons fail and do not
-/// trigger an action-row lookup.
-#[test]
-fn claude_waiting_family_matches_the_skeleton_and_never_probes() {
+fn claude_waiting_family_matches_the_skeleton() {
     let spin = |row: &str| ClaudeSummary.live_preview(&claude_screen(&[row]));
     for row in [
         "✻ Waiting for 1 background agent to finish",
@@ -281,20 +265,6 @@ fn claude_waiting_family_matches_the_skeleton_and_never_probes() {
     ] {
         assert_eq!(spin(row), None, "{row:?}");
     }
-
-    // Waiting rows return without probing the action row above them.
-    let screen = claude_screen(&[
-        "⏺ Running 1 shell command…",
-        "",
-        "✻ Waiting for 1 background agent to finish",
-    ]);
-    assert_eq!(
-        ClaudeSummary.live_preview(&screen),
-        Some((
-            "Waiting for 1 background agent to finish".to_string(),
-            "claude:waiting"
-        ))
-    );
 }
 
 /// Normalize every recognized frame to the same bare title text. Classify the resting
@@ -769,22 +739,21 @@ fn codex_label_rejects_warning_prose_and_incomplete_footers() {
     assert_eq!(CodexSummary.model_label(&rows), None);
 }
 
-/// The 0.162.1 title grammar is `[frame ]summary | cwd`: keep the summary,
+/// The 0.174.0 title grammar is `[frame ]summary | cwd`: keep the summary,
 /// drop the cwd, set `working` for a frame, and render every frame to the same
-/// string. Return `None` for the bare cwd and the frame placeholder; fold the
-/// blocked blink to one phase.
+/// string. Return `None` for the bare cwd; fold the blocked blink to one phase.
 #[test]
 fn codex_title_grammar_yields_the_summary() {
     let t = |title: &str| CodexSummary.normalize_title(title);
     let named = Some(("Count to twenty slowly".to_string(), true));
     let idle = Some(("Count to twenty slowly".to_string(), false));
 
-    // The four title forms of one turn, in order.
+    // The four title forms of a first turn, in order.
     assert_eq!(t("codex-work"), None, "the cwd basename is not a summary");
     assert_eq!(
-        t("⠴ ⠴ | codex-work"),
-        None,
-        "the placeholder is a frame, not text"
+        t("⠙ codex-work"),
+        Some(("codex-work".to_string(), true)),
+        "before the session is named, the frame heads the bare cwd"
     );
     assert_eq!(t("⠙ Count to twenty slowly | codex-work"), named);
     assert_eq!(t("Count to twenty slowly | codex-work"), idle);
@@ -793,11 +762,6 @@ fn codex_title_grammar_yields_the_summary() {
         assert_eq!(
             t(&format!("{frame} Count to twenty slowly | codex-work")),
             named,
-            "{frame:?}"
-        );
-        assert_eq!(
-            t(&format!("{frame} {frame} | codex-work")),
-            None,
             "{frame:?}"
         );
         assert_eq!(
@@ -825,6 +789,14 @@ fn codex_title_grammar_yields_the_summary() {
             "{title:?}"
         );
     }
+    assert_eq!(
+        t("[ . ] Action Required | Count to twenty slowly | codex-work"),
+        Some((
+            "[ ! ] Action Required | Count to twenty slowly".to_string(),
+            false
+        )),
+        "the named session's blocked title"
+    );
 
     // No match for foreign, frame-only, empty-summary, and empty titles.
     assert_eq!(t("zellij: main"), None);
@@ -1028,6 +1000,110 @@ fn codex_status_walks_past_queued_message_blocks() {
         "ten indented rows fill the window"
     );
     assert_eq!(deep(11), None, "eleven exhaust it");
+}
+
+/// Place `above` over the 0.174.0 chrome: composer, status line, and footer. Use
+/// `fence`-column rules for the layout with unanswered colour queries, or 0 for the
+/// blank rows around the filled background box.
+fn codex_chrome(above: &[&str], fence: usize) -> Vec<String> {
+    let fence = "─".repeat(fence);
+    let mut rows = rs(above);
+    rows.extend([
+        fence.clone(),
+        "› Ask Codex to do anything".to_string(),
+        fence,
+        "  GPT-6.1-Sol high · 7.25K used · 20.6K in · 5 out".to_string(),
+        "  ← for agents · ? for shortcuts".to_string(),
+    ]);
+    rows
+}
+
+/// Extract the same status with or without composer rules, at any rule width.
+/// Read the model label below the bottom rule.
+#[test]
+fn codex_status_reads_through_the_composer_rules() {
+    let working = |text: &str| Some((text.to_string(), "codex:working"));
+    let cases: [(&[&str], _); 6] = [
+        (
+            &[
+                "• Working (6s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+                "",
+            ],
+            working("Working · 1 background terminal running"),
+        ),
+        (
+            &["◦ Working (0s • esc to interrupt)", ""],
+            working("Working"),
+        ),
+        (
+            &[
+                "• Working (8s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+                "",
+                "• Queued follow-up inputs",
+                "  ↳ Then reply ok.",
+                "    ⇧← edit last queued message",
+                "",
+            ],
+            working("Working · 1 background terminal running"),
+        ),
+        (
+            &["• ok", "", "  Worked for 1s • 6:40 PM", ""],
+            Some(("Worked for 1s".to_string(), "codex:worked")),
+        ),
+        (
+            &["• Ran sleep 5 && echo ok", "  └ ok", ""],
+            Some(("Ran sleep 5 && echo ok".to_string(), "codex:ran")),
+        ),
+        (
+            &["  /review - review any changes and find issues", ""],
+            None,
+        ),
+    ];
+    for (above, want) in cases {
+        // Cover 39 columns, below `is_rule_row`'s minimum, and 0 for the unruled layout.
+        for fence in [120, 39, 1, 0] {
+            let rows = codex_chrome(above, fence);
+            assert_eq!(CodexSummary.live_preview(&rows), want, "{above:?} {fence}");
+            assert_eq!(
+                CodexSummary.model_label(&rows).as_deref(),
+                Some("GPT-6.1-Sol high"),
+                "{above:?} {fence}"
+            );
+        }
+    }
+
+    // Exclude the column-0 rule from the indentation window.
+    let mut deep = vec!["• Working (0s • esc to interrupt)"];
+    deep.extend(["  └ line"; 10]);
+    assert_eq!(
+        CodexSummary.live_preview(&codex_chrome(&deep, 120)),
+        working("Working")
+    );
+}
+
+/// Exempt only one column-0 rule directly above the composer. Stop at any other
+/// column-0 rule: a second rule, a rule separated from the composer by a blank row,
+/// or a labeled separator.
+#[test]
+fn codex_status_exempts_only_the_composer_top_rule() {
+    let rule = "─".repeat(120);
+    let status = "• Working (0s • esc to interrupt)";
+    for (what, between) in [
+        ("two rules", vec![rule.clone(), rule.clone()]),
+        (
+            "blank before the composer",
+            vec![rule.clone(), String::new()],
+        ),
+        (
+            "labeled",
+            vec![format!("─ Worked for 1m 05s {}", "─".repeat(100))],
+        ),
+    ] {
+        let mut rows = rs(&[status, ""]);
+        rows.extend(between);
+        rows.push("› Ask Codex to do anything".to_string());
+        assert_eq!(CodexSummary.live_preview(&rows), None, "{what}");
+    }
 }
 
 /// `• Ran` extracts through its indented attachment, but never through a
@@ -1312,7 +1388,7 @@ fn grok_status_shapes() {
     assert_eq!(GrokSummary.model_label(&plain), None);
 }
 
-/// Check each observed ` - `-joined title form from grok 1.0.50. Expect the session
+/// Check each observed ` - `-joined title form from grok 1.0.104. Expect the session
 /// name for idle titles, the first status segment with its frame removed and `working`
 /// set for active titles, and the blocked status for all three blocked forms. Require
 /// `None` for bare `grok` and titles without the suffix.
@@ -1358,19 +1434,43 @@ fn grok_title_segments_decode_state_and_status() {
     );
 
     // Identify permission prompts by the prefix; identify plan approval and
-    // questions from their status strings. A blocked agent is not working,
-    // whatever frame its title carries.
+    // questions from their status strings, with and without the session name. Mark
+    // blocked agents as not working, even with a spinner frame in the title.
     for title in [
-        "⚠ Action Required - ⠙ - Create junk/a.txt then remove the direct… - grok",
-        "⚠ Action Required - grok",
-        "⠹ - Running: Plan: Exit - Add verbose flag to main.rs - grok",
-        "⠼ - Running: Ask: Which greeting do you pre… - Ask preferred greeting hello versus hi - grok",
+        "⚠ Action required - ⠙ - Running Write `/Users/fixture/Project… - grok",
+        "⚠ Action required - ⠙ - Running Write `/Users/fixture/Project… - Create a.txt containing the word hi - grok",
+        "⚠ Action required - grok",
+        "⠹ - Running Plan: Exit - grok",
+        "⠹ - Running Plan: Exit - Create hello.txt containing hi - grok",
+        "⠼ - Waiting for answers: Do you prefer red or blue?… - grok",
+        "⠼ - Waiting for answers: Do you prefer red or blue?… - Create a.txt containing the word hi - grok",
     ] {
         assert_eq!(
             t(title),
             Some((AWAITING_APPROVAL.to_string(), false)),
             "{title:?}"
         );
+    }
+    // Preserve the working classification for statuses around those prompts.
+    for (title, status) in [
+        (
+            "⠋ - Waiting for response… - Create a.txt containing the word hi - grok",
+            "Waiting for response…",
+        ),
+        (
+            "⠋ - Preparing question… - Create a.txt containing the word hi - grok",
+            "Preparing question…",
+        ),
+        (
+            "⠋ - Preparing exit_plan_mode (2)… - Create hello.txt containing hi - grok",
+            "Preparing exit_plan_mode (2)…",
+        ),
+        (
+            "⠋ - Running Write `/Users/fixture/Project… - Create a.txt containing the word hi - grok",
+            "Running Write `/Users/fixture/Project…",
+        ),
+    ] {
+        assert_eq!(t(title), Some((status.to_string(), true)), "{title:?}");
     }
 
     // Return `None` for bare, foreign, suffix-less, and empty-status titles.
@@ -1396,8 +1496,8 @@ fn omp_title_separators_decode_state_and_label() {
         Some(("Fix the flaky test".to_string(), false))
     );
 
-    // Normalize every working frame to the same title and flag.
-    for frame in BRAILLE_FRAMES {
+    // Normalize every frame of omp 19.4.5's default spinner to the same title and flag.
+    for frame in ['⠙', '⠸', '⢰', '⣠', '⣄', '⡆', '⠇', '⠋'] {
         assert_eq!(
             OmpSummary.normalize_title(&format!("π {frame} Fix the flaky test")),
             Some(("Fix the flaky test".to_string(), true)),
@@ -1571,19 +1671,10 @@ fn corpus_positive_states_resolve_exactly() {
             "preview_claude_working_agent",
             include_bytes!("../../tests/corpus/preview_claude_working_agent.bin"),
             &ClaudeSummary,
-            // The `⎿ Backgrounded agent` attachment above the spinner is not an
-            // action row, and the roster below the box is outside the scan.
+            // Read neither the `⏺ Agent(…)` row nor its `⎿` attachment above the
+            // spinner; exclude the roster below the box from the scan.
             "Fable 5.1 (high) · Hashing…",
             "claude:spinner",
-        ),
-        Case(
-            "preview_claude_action",
-            include_bytes!("../../tests/corpus/preview_claude_action.bin"),
-            &ClaudeSummary,
-            // `thought for 2s` is kept from the spinner row; the elapsed and
-            // token tickers are dropped.
-            "Fable 5.1 (high) · Running 1 shell command… · thought for 2s",
-            "claude:action-row",
         ),
         Case(
             "preview_claude_approval",
@@ -1604,7 +1695,8 @@ fn corpus_positive_states_resolve_exactly() {
             "preview_codex_working",
             include_bytes!("../../tests/corpus/preview_codex_working.bin"),
             &CodexSummary,
-            "GPT-6-Luna max · Working · 1 background terminal running",
+            // Read through the composer's top rule.
+            "GPT-6.1-Sol high · Working · 1 background terminal running",
             "codex:working",
         ),
         Case(
@@ -1619,7 +1711,7 @@ fn corpus_positive_states_resolve_exactly() {
             include_bytes!("../../tests/corpus/preview_codex_queued.bin"),
             &CodexSummary,
             // The status row is read through the queued-inputs block below it.
-            "GPT-6-Luna max · Working · 1 background terminal running",
+            "GPT-6.1-Sol high · Working · 1 background terminal running",
             "codex:working",
         ),
         Case(
@@ -1627,7 +1719,7 @@ fn corpus_positive_states_resolve_exactly() {
             include_bytes!("../../tests/corpus/preview_codex_done.bin"),
             &CodexSummary,
             // The indented completion row, cut before its clock time.
-            "GPT-6-Luna max · Worked for 1s",
+            "GPT-6.1-Sol high · Worked for 1s",
             "codex:worked",
         ),
         Case(
@@ -1733,7 +1825,7 @@ fn corpus_positive_states_resolve_exactly() {
             false,
         ),
         // Exercise the title tier with the input box present and
-        // `◆ Waiting on plan approval` in the probe row.
+        // `◆ Waiting for plan approval` in the probe row.
         Titled(
             "preview_grok_plan_approval",
             include_bytes!("../../tests/corpus/preview_grok_plan_approval.bin"),
@@ -1783,7 +1875,6 @@ fn corpus_positive_states_resolve_exactly() {
 fn rule_reports_working_classifies_every_emitted_id() {
     let table = [
         ("claude:spinner", true),
-        ("claude:action-row", true),
         ("codex:working", true),
         ("grok:spinner", true),
         ("claude:approval-menu", false),
@@ -1807,13 +1898,48 @@ fn rule_reports_working_classifies_every_emitted_id() {
     }
 }
 
+/// Replace the composer rules in the 0.174.0 fixtures with blank rows and require the
+/// same preview. Cover both colour-query outcomes: unanswered, with rules; answered,
+/// with a filled background box and blank rows in place of the rules.
+#[test]
+fn corpus_codex_0174_resolves_alike_without_the_composer_rules() {
+    let rule = "─".repeat(120);
+    for (name, bytes) in [
+        (
+            "preview_codex_working",
+            &include_bytes!("../../tests/corpus/preview_codex_working.bin")[..],
+        ),
+        (
+            "preview_codex_queued",
+            &include_bytes!("../../tests/corpus/preview_codex_queued.bin")[..],
+        ),
+        (
+            "preview_codex_done",
+            &include_bytes!("../../tests/corpus/preview_codex_done.bin")[..],
+        ),
+        (
+            "preview_codex_idle",
+            &include_bytes!("../../tests/corpus/preview_codex_idle.bin")[..],
+        ),
+    ] {
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert_eq!(text.matches(&rule).count(), 2, "{name}: one rule pair");
+        let boxed = text.replace(&rule, "");
+        assert_eq!(
+            corpus(boxed.as_bytes(), &CodexSummary, 120),
+            corpus(bytes, &CodexSummary, 120),
+            "{name}"
+        );
+    }
+}
+
 /// Idle and post-turn screens have no anchor and resolve to the
 /// alternate-screen marker. The claude idle screen is the launch state (`Try
 /// "…"` placeholder, `● high · /effort` hint row, header still connecting);
 /// the done screen has `✻ Sautéed for 17s · done 4:14 PM` as the first
 /// column-0 row above a box holding a typed draft: no `…`, so it is rejected
-/// as a foreign row. The codex idle screen is the 0.162.1 launch state:
-/// the command list above the placeholder composer, nothing between them.
+/// as a foreign row. The codex idle screen is the 0.174.0 launch state:
+/// the command list above the ruled placeholder composer, nothing between them.
 #[test]
 fn corpus_idle_states_fall_through() {
     let cases: [(&str, &[u8], &dyn SummaryAdapter); 5] = [
@@ -1910,9 +2036,9 @@ fn corpus_body_shaped_text_never_extracts() {
         floor("gpt-5.6-sol high · 5.26K used · 28.2K in · 78 out")
     );
 
-    // The same on 0.162.1's alternate screen: `• Ran curl …` and its `└`
-    // output are behind the `• HTTP/2 200` reply bullet, so the scan stops
-    // at the bullet and the marker is reported.
+    // Check the same on 0.162.1's alternate screen, before turn details were collapsed
+    // by default. With `• Ran curl …` and its `└` output behind the `• HTTP/2 200`
+    // reply bullet, stop at the bullet and report the marker.
     let got = corpus(
         include_bytes!("../../tests/corpus/preview_codex_ran_done.bin"),
         &CodexSummary,
