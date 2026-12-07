@@ -2089,9 +2089,9 @@ fn load_reports_a_missing_agent_and_loads_the_rest() {
     assert_sole_notice(s.drain(), "grok not found on PATH");
 }
 
-/// With capture disabled, a rerun places `resume <id>` before the embedded-mode flag and
-/// repeats the capture notice. The launch's own notice and embedded-only argv are pinned by
-/// `unrepresentable_config_notify_suppresses_injection`.
+/// With capture disabled, place `resume <id>` before the embedded-mode flag on rerun and
+/// repeat the capture notice. Check the launch notice and embedded-only argv separately
+/// in `unrepresentable_config_notify_suppresses_injection`.
 #[test]
 fn managed_codex_reports_the_capture_notice_and_leads_a_rerun_with_resume() {
     let dir = scratch("managed_codex");

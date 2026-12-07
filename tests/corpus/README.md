@@ -36,13 +36,12 @@ fleetcom client's output.
 Use the `preview_*.bin` fixtures to verify summary-adapter extraction,
 normalization, and fallback behavior. Each fixture is a constructed repaint
 stream: optional alternate-screen entry, clear, home, then sanitized screen rows
-joined with CRLF. Claude and Grok use the alternate screen. Codex 0.162.1 and
-0.174.0 run on the alternate screen from startup by default, so the codex
-fixtures captured on them (`idle`, `working`, `queued`, and `done` on 0.174.0;
-`ran_done` on 0.162.1) are prefixed with `1049h`; the older codex fixtures and
-omp are inline. Identifying and user-configured text is replaced with
-alignment-preserving synthetic values. Geometry is 40×120 unless
-noted.
+joined with CRLF. Use the alternate screen for Claude and Grok. For Codex 0.162.1
+and 0.174.0, capture the default alternate screen from startup: prefix the
+`idle`, `working`, `queued`, and `done` fixtures from 0.174.0 and `ran_done`
+from 0.162.1 with `1049h`. Use the inline layout for older Codex fixtures and
+omp. Replace identifying and user-configured text with alignment-preserving
+synthetic values. Use 40×120 geometry unless noted.
 
 Geometry is 40×80 for `preview_codex_reasoning.bin`, bottom-anchored on a
 40-row screen to reproduce the inline layout.
@@ -53,12 +52,12 @@ trimmed heads and column-0 structure in their tests. In the codex 0.162.1 and
 with a same-width synthetic working directory on the row below it; the
 `GPT-6-Luna max · … in · … out` (0.162.1) and `GPT-6.1-Sol high · … in · … out`
 (0.174.0) status lines, token counters, clock times, and prompts are verbatim.
-The 0.174.0 fixtures were rebuilt on 2026-12-05 from tmux `capture-pane` text of
-a 40×120 session in which codex's `OSC 10`/`OSC 11` colour query went
-unanswered, as it always does under fleetcom, so full-width `─` rules fence the
-composer above and below. A test blanks those rows to cover the filled-box
-layout codex draws when the query is answered; before 0.174.0, the rows were
-blank. In the Claude fixtures with a model prefix, the first painted rows are claude 2.1.296's three-row logo header (`Claude Code
+We rebuilt the 0.174.0 fixtures on 2026-12-05 from tmux `capture-pane` text of
+a 40×120 session. With no response to Codex's `OSC 10`/`OSC 11` colour query,
+as under fleetcom, we observed full-width `─` rules above and below the
+composer. To cover the filled background box used after a response, blank
+those rule rows in the test and require the same preview. Before 0.174.0,
+we observed blank rows in those positions. In the Claude fixtures with a model prefix, the first painted rows are claude 2.1.296's three-row logo header (`Claude Code
 v2.1.296`, `Fable 5.1 with high effort · Claude Max`, working directory); the
 working directory on the header row and on the statusline row below the input
 box is a same-width synthetic path. In the fixtures captured on 2.1.296, the
@@ -83,17 +82,18 @@ BEL` for working. In the grok fixtures with a title announce, place the title
 immediately after entry into the alternate screen. For grok's blocked states,
 title normalization is the only matching path. Use a same-width synthetic value
 for the header path to prevent a byte-for-byte match with the captured header.
-The three blocked-state fixtures were rebuilt on 2026-12-05 from grok 1.0.104
-screens rendered at 40×120, each paired with the title grok announced in that
-state; the spinner frame in each title is a representative braille frame. Their working-directory paths, in full and in grok's abbreviated header
-form, are replaced with same-width synthetic values in rows and titles; grok's
-chrome, prompts, clock times, and counters are verbatim.
+We rebuilt the three blocked-state fixtures on 2026-12-05 from grok 1.0.104
+screens rendered at 40×120. Pair each screen with the title announced in that
+state and use a representative braille spinner frame. Replace working-directory
+paths, in full and in grok's abbreviated header form, with same-width synthetic
+values in rows and titles. Preserve grok's chrome, prompts, clock times, and
+counters verbatim.
 
 | Fixture | Scenario | Coverage |
 | --- | --- | --- |
 | `preview_claude_working.bin` | claude 2.1.296, captured 2026-10-10: spinner over the right-aligned `● high · /effort` hint row | `claude:spinner` extraction through an indented hint row |
 | `preview_claude_working_tool.bin` | body from 2.1.215, header transplanted from 2.1.296: spinner over an indented tool-attachment row | `claude:spinner` read below the attachment row |
-| `preview_claude_working_agent.bin` | claude 2.1.296, captured 2026-10-10: spinner over a backgrounded `⏺ Agent(…)` row and its `⎿` attachment, agent roster below the box | `claude:spinner` read below the attachment; the roster is outside the scan |
+| `preview_claude_working_agent.bin` | claude 2.1.296, captured 2026-10-10: spinner over a backgrounded `⏺ Agent(…)` row and its `⎿` attachment, agent roster below the box | Read `claude:spinner` below the attachment; exclude the roster from the scan |
 | `preview_claude_approval.bin` | claude 2.1.296, captured 2026-10-10: Bash command approval dialog, input box replaced, four-option menu | `awaiting approval` synthesized by `claude:approval-menu` |
 | `preview_claude_idle.bin` | claude 2.1.296, captured 2026-10-10: launch state with the `Try "…"` placeholder, `/rc connecting…` on the header, no statusline rows yet | fall-through to the marker; the placeholder excluded from anchors |
 | `preview_claude_done.bin` | claude 2.1.296, captured 2026-10-10: finished turn (`✻ Sautéed for 17s · done 4:14 PM` in the body) with a typed draft in the box | fall-through; the ellipsis-less completion row is rejected as a foreign column-0 row |
@@ -104,8 +104,8 @@ chrome, prompts, clock times, and counters are verbatim.
 | `preview_codex_working.bin` | codex 0.174.0, captured 2026-12-05: `• Working (6s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close` over the indented collapsed `▸ Running sleep 15` row, composer fenced by rules | `codex:working` normalization through the composer's top rule: affordances stripped, slow suffix kept |
 | `preview_codex_working_over_ran.bin` | codex 0.144.6: working with a `• Ran` row higher in the same turn | `codex:working` preferred at the pin; stale row excluded |
 | `preview_codex_scrollback.bin` | codex 0.144.6: finished turn, `• Ran` from the prior turn in scrollback | scan stopped at the reply bullet; floor-tier fallback |
-| `preview_codex_ran.bin` | codex 0.144.6, synthetic: transient completion row (no raw capture holds it). Since 0.174.0, codex collapses turn details by default (`▸ Ran …`); the `• Ran` layout remains with collapsing turned off | `codex:ran` extraction through the `└` attachment row |
-| `preview_codex_ran_done.bin` | codex 0.162.1, captured 2026-10-10, before turn details collapsed by default; 0.174.0 still paints this layout with collapsing turned off: finished turn, `• Ran curl -sI https://example.com` and its `└` output behind the `• HTTP/2 200` reply bullet, blank rows where 0.174.0 draws composer rules | scan stopped at the reply bullet; marker fallback on the alternate screen |
+| `preview_codex_ran.bin` | codex 0.144.6, synthetic: transient completion row, not recorded in a raw capture. Since 0.174.0, expect collapsed turn details by default (`▸ Ran …`); turn off collapsing for the `• Ran` layout | `codex:ran` extraction through the `└` attachment row |
+| `preview_codex_ran_done.bin` | codex 0.162.1, captured 2026-10-10, before turn details were collapsed by default; also available in 0.174.0 with collapsing turned off: finished turn, `• Ran curl -sI https://example.com` and its `└` output behind the `• HTTP/2 200` reply bullet, blank rows in place of 0.174.0's composer rules | Stop at the reply bullet; fall back to the marker on the alternate screen |
 | `preview_codex_queued.bin` | codex 0.174.0, captured 2026-12-05: `• Working` row separated from the composer by a `• Queued follow-up inputs` block with one `↳` message and its `⇧←` hint, composer fenced by rules | `codex:working` extracted across queued-message heads and the composer's top rule; model label from the `in · out` status line |
 | `preview_codex_done.bin` | codex 0.174.0, captured 2026-12-05: finished turn, `• ok` reply over the indented `Worked for 1s • 6:40 PM` completion row, composer fenced by rules | `codex:worked` cut before the clock time |
 | `preview_codex_idle.bin` | codex 0.174.0, constructed 2026-12-05 from the first-turn screen (`◦ Working (0s …)`) by blanking its submitted prompt and working rows; the command list, rules, `› Ask Codex to do anything` placeholder, and `0 in · 0 out` status line as captured | fall-through to the marker |
@@ -123,9 +123,9 @@ chrome, prompts, clock times, and counters are verbatim.
 | `preview_grok_idle.bin` | grok idle session | fall-through to the marker |
 | `preview_grok_splash.bin` | grok launch splash with resume hint above the box | fall-through; distinct views excluded from anchors |
 | `preview_grok_idle_titled.bin` | `preview_grok_idle.bin` plus a `Run ls -la list directory file names - grok` title announce | Strip `- grok` and render the session name through the title tier |
-| `preview_grok_permission.bin` | grok 1.0.104, captured 2026-12-05: Write permission prompt, `┃`-fenced option list in place of the input box; `⚠ Action required - ⠸ - Running Write … - … - grok` title announce | Match the `⚠ Action required` prefix and return `awaiting approval`; this fixture has no input-box anchor |
-| `preview_grok_plan_approval.bin` | grok 1.0.104, captured 2026-12-05: `plan.md` panel, `◆ Waiting for plan approval` above the input box, `plan approval` border label, `⠦ - Running Plan: Exit - … - grok` title announce | The `◆` probe row has no structural match; return `awaiting approval` from the title tier |
-| `preview_grok_question.bin` | grok 1.0.104, captured 2026-12-05: question tool, `┃`-fenced answer list in place of the input box; `⠼ - Waiting for answers: Do you prefer red or blue?… - … - grok` title announce | Match the `Waiting for answers: ` prefix and return `awaiting approval`; this fixture has no input-box anchor |
+| `preview_grok_permission.bin` | grok 1.0.104, captured 2026-12-05: Write permission prompt, `┃`-fenced option list in place of the input box; `⚠ Action required - ⠸ - Running Write … - … - grok` title announce | Match the `⚠ Action required` prefix and return `awaiting approval`; no input-box anchor |
+| `preview_grok_plan_approval.bin` | grok 1.0.104, captured 2026-12-05: `plan.md` panel, `◆ Waiting for plan approval` above the input box, `plan approval` border label, `⠦ - Running Plan: Exit - … - grok` title announce | No structural match for the `◆` probe row; return `awaiting approval` from the title tier |
+| `preview_grok_question.bin` | grok 1.0.104, captured 2026-12-05: question tool, `┃`-fenced answer list in place of the input box; `⠼ - Waiting for answers: Do you prefer red or blue?… - … - grok` title announce | Match the `Waiting for answers: ` prefix and return `awaiting approval`; no input-box anchor |
 | `preview_omp_idle.bin` | omp 18.8.7 idle: logo, tip, `π >` status band, `╰─` composer gutter | negative: no anchor on the band layout; fall-through to the floor tier, no marker for an inline UI |
 | `preview_omp_idle_titled.bin` | `preview_omp_idle.bin` after a `π > fix the parser` title announce | idle prefix stripped and `fix the parser` rendered in the primary-screen title tier |
 | `preview_omp_working.bin` | omp 18.8.7 mid tool call: `⎋ List files in current directory` working row, `⠇ 4s >` status band, composer gutter | negative: no anchor on the working row or band; fall-through to the floor tier |
@@ -137,12 +137,12 @@ chrome, prompts, clock times, and counters are verbatim.
 
 ## Codex 0.158.0 captures
 
-The versioned directories contain raw PTY streams from the official macOS arm64
-0.158.0 release executable, recorded on 2026-09-28. Codex ran with isolated
-homes, `--no-daemon`, and a loopback Responses server supplying scripted
-replies. The 0.157.1 streams recorded alongside them were deleted on
-2026-10-10: nothing in the matchers was pinned by them alone, and 0.158.0 itself is
-behind the current release, 0.174.0.
+In the versioned directories, use the raw PTY streams recorded on 2026-09-28
+with the official macOS arm64 0.158.0 release executable, isolated homes,
+`--no-daemon`, and scripted replies from a loopback Responses server. We deleted
+the accompanying 0.157.1 streams on 2026-10-10: we had no matcher coverage
+unique to those streams. Even with 0.158.0, we are behind the current release,
+0.174.0.
 
 - [`codex_0158_preview`](codex_0158_preview/README.md) covers working status,
   queued input, Shift-Left draft retrieval, completed-turn rejection by the

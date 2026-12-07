@@ -25,17 +25,18 @@ use super::{
     env_home, home_root, is_uuid,
 };
 
-/// Flag selecting embedded mode: the conversation runs in the task's process, under
-/// `fleetcom` supervision. Since codex 0.157.0, running plain `codex` attaches to a
-/// shared background server instead. With `--no-daemon`, codex neither connects to a
-/// running server nor starts one, and shows no embedded-mode startup warning.
+/// Use embedded mode to keep the conversation in the task's process, under `fleetcom`
+/// supervision. Since codex 0.157.0, launch with `--no-daemon` to avoid connecting to
+/// a running shared background server or starting one. No embedded-mode startup
+/// warning is displayed with this flag.
 ///
-/// Not `-c features.daemon_auto_start=false`: in 0.174.0 every `features.<name>`
-/// boolean passes the daemon allowlist, so codex probes a running server, compares
-/// feature settings, and blocks startup on an "incompatible feature settings" modal
-/// whose recommended option restarts the shared server and persists the setting. The
-/// key was also retired and restored within 0.168 (#58940, #59447); a retired key is
-/// inert.
+/// Do not substitute `-c features.daemon_auto_start=false`: in 0.174.0 every
+/// `features.<name>` boolean is allowed in daemon mode. With that override, you
+/// encounter a blocking "incompatible feature settings" modal after a probe of the
+/// running server and a comparison of feature settings. If you accept the recommended
+/// option, you restart the shared server and persist the setting. Support for the key
+/// was also removed and restored within 0.168 (#58940, #59447); while unsupported,
+/// you cannot change behavior through that setting.
 const EMBEDDED_FLAG: &str = "--no-daemon";
 
 /// Upper bound on a rollout's first line, terminator included. The session's
@@ -55,11 +56,12 @@ impl Harness for Codex {
         ("codex", "resume")
     }
 
-    /// Include [`EMBEDDED_FLAG`] on every launch. Otherwise, `codex` attaches to its
-    /// shared background server, and killing the task terminates only the TUI client.
+    /// Include [`EMBEDDED_FLAG`] on every launch to keep the conversation in the task's
+    /// process. Without it, killing the task terminates only the TUI client, leaving
+    /// the conversation running in the shared background server.
     /// Append the notify override and set the environment only when the configured route
     /// can be chained and this binary is usable; otherwise, include a notice explaining why
-    /// capture is disabled. Omit the session flag: codex cannot pin an ID at launch.
+    /// capture is disabled. Omit the session flag: you cannot pin a codex ID at launch.
     fn overlay(&self, capture: &CapturePaths, home: Option<&Path>) -> SpawnPlan {
         let mut plan = SpawnPlan {
             args: vec![EMBEDDED_FLAG.into()],
@@ -422,7 +424,7 @@ mod tests {
     /// A second-level sub-agent thread under [`CHILD`], in the session rooted at [`ID`].
     const GRANDCHILD: &str = "019f5454-3d70-7e02-b1c8-2a4b6c8d0e1f";
 
-    /// Overlay argv of every fully instrumented launch that uses [`paths`]:
+    /// Overlay argv for every fully instrumented launch with [`paths`]:
     /// embedded mode, then the notifier.
     fn full_args() -> Vec<OsString> {
         argv(&[EMBEDDED_FLAG, "-c", NOTIFY])

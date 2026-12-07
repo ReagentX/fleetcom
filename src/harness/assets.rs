@@ -79,9 +79,9 @@ exec "$@"
 ///
 /// - `session_start`, `session_switch`, `session_branch`: the launch, an
 ///   in-TUI switch or `/fork`, and a branch into a new session. A new ID may
-///   be assigned during each operation, including at launch when another live
-///   process holds the session's lease: omp 19.4.5 forks a continuation and
-///   reports its ID at `session_start`. During a rewind, the ID is unchanged
+///   be assigned during each operation. In omp 19.4.5, when opening a session
+///   leased by another live process, a continuation is forked at launch and
+///   its ID is reported at `session_start`. During a rewind, the ID is unchanged
 ///   and none of these events is emitted.
 /// - `agent_end`: the end of every turn. Report session file creation after
 ///   the first assistant message, which has no dedicated event.
@@ -961,7 +961,7 @@ console.log(Object.keys(handlers).join(" "));
         fire("agent_end", "sub", OTHER, &session, Some(&cap));
         assert_eq!(captured().as_deref(), Some(ID));
 
-        // Report the session's current ID after every turn, even one that changed
+        // Report the session's current ID after every turn, even after a change
         // without an event.
         fire("agent_end", "main", OTHER, &session_file(OTHER), Some(&cap));
         assert_eq!(captured().as_deref(), Some(OTHER));

@@ -9,7 +9,7 @@ use crate::{
     testutil::CORPUS_LINES,
 };
 
-/// The ten braille spinner frames codex cycles through its titles.
+/// Ten braille spinner frames used in codex terminal titles.
 const BRAILLE_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 use crate::testutil::rows as rs;
@@ -136,8 +136,8 @@ fn select_routes_to_the_matching_adapter() {
     );
 }
 
-/// Preserve the spinner phrase and omit the elapsed/token parenthetical. Rows above the
-/// spinner never replace its phrase.
+/// Preserve the spinner phrase and omit the elapsed/token parenthetical. Do not
+/// substitute text from above the spinner.
 #[test]
 fn claude_spinner_reads_below_tool_rows() {
     // Rows below the input box are outside the status scan.
@@ -148,9 +148,9 @@ fn claude_spinner_reads_below_tool_rows() {
         Some(("Hashing…".to_string(), "claude:spinner"))
     );
 
-    // claude 2.1.337 mid-tool: the `⏺` head of the `<description> · 2s` row blinks, so
-    // cover both phases. The spinner is below the tool rows, with a tip attachment
-    // under it.
+    // Cover both blink phases of `⏺` before `<description> · 2s`, as observed during
+    // a tool call in claude 2.1.337. Place the spinner below the tool rows and a tip
+    // attachment below the spinner.
     for head in ["⏺ ", "  "] {
         let tool = claude_screen(&[
             "❯ Use the Bash tool to run exactly: sleep 12 && echo hi".to_string(),
@@ -167,8 +167,8 @@ fn claude_spinner_reads_below_tool_rows() {
         );
     }
 
-    // Never read a `⏺`-headed ellipsis row above the spinner: claude 2.1.337 paints no
-    // status row there.
+    // Never read a `⏺`-headed ellipsis row above the spinner: no status row was
+    // observed there in claude 2.1.337.
     let above = claude_screen(&[
         "⏺ Running 1 shell command…",
         "",
@@ -237,7 +237,7 @@ fn claude_parenthetical_keeps_slow_segments_and_drops_tickers() {
     );
 }
 
-/// Waiting rows return verbatim; malformed skeletons fail.
+/// Return waiting rows verbatim; reject malformed skeletons.
 #[test]
 fn claude_waiting_family_matches_the_skeleton() {
     let spin = |row: &str| ClaudeSummary.live_preview(&claude_screen(&[row]));
@@ -1002,10 +1002,9 @@ fn codex_status_walks_past_queued_message_blocks() {
     assert_eq!(deep(11), None, "eleven exhaust it");
 }
 
-/// Place `above` over the 0.174.0 chrome: composer, status line, and footer. Fence the
-/// composer with `fence`-column rules, the viewport-width rules codex draws when its
-/// colour query goes unanswered; a `fence` of 0 leaves the blank rows of the filled-box
-/// layout.
+/// Place `above` over the 0.174.0 chrome: composer, status line, and footer. Use
+/// `fence`-column rules for the layout with unanswered colour queries, or 0 for the
+/// blank rows around the filled background box.
 fn codex_chrome(above: &[&str], fence: usize) -> Vec<String> {
     let fence = "─".repeat(fence);
     let mut rows = rs(above);
@@ -1019,8 +1018,8 @@ fn codex_chrome(above: &[&str], fence: usize) -> Vec<String> {
     rows
 }
 
-/// Every status shape reads identically with the composer's rules present at any
-/// viewport width or absent, and the bottom rule leaves the model label readable.
+/// Extract the same status with or without composer rules, at any rule width.
+/// Read the model label below the bottom rule.
 #[test]
 fn codex_status_reads_through_the_composer_rules() {
     let working = |text: &str| Some((text.to_string(), "codex:working"));
@@ -1061,7 +1060,7 @@ fn codex_status_reads_through_the_composer_rules() {
         ),
     ];
     for (above, want) in cases {
-        // 39 columns sits below `is_rule_row`'s floor; 0 is the unruled layout.
+        // Cover 39 columns, below `is_rule_row`'s minimum, and 0 for the unruled layout.
         for fence in [120, 39, 1, 0] {
             let rows = codex_chrome(above, fence);
             assert_eq!(CodexSummary.live_preview(&rows), want, "{above:?} {fence}");
@@ -1073,7 +1072,7 @@ fn codex_status_reads_through_the_composer_rules() {
         }
     }
 
-    // The rule is column 0 and never counts against the indentation window.
+    // Exclude the column-0 rule from the indentation window.
     let mut deep = vec!["• Working (0s • esc to interrupt)"];
     deep.extend(["  └ line"; 10]);
     assert_eq!(
@@ -1082,9 +1081,9 @@ fn codex_status_reads_through_the_composer_rules() {
     );
 }
 
-/// Exempt only one column-0 rule directly above the composer. Any other column-0 rule
-/// is a foreign row, and the walk stops there: a second rule, a rule with a blank row
-/// before the composer, and a labeled separator.
+/// Exempt only one column-0 rule directly above the composer. Stop at any other
+/// column-0 rule: a second rule, a rule separated from the composer by a blank row,
+/// or a labeled separator.
 #[test]
 fn codex_status_exempts_only_the_composer_top_rule() {
     let rule = "─".repeat(120);
@@ -1435,8 +1434,8 @@ fn grok_title_segments_decode_state_and_status() {
     );
 
     // Identify permission prompts by the prefix; identify plan approval and
-    // questions from their status strings, with and without the session name. A
-    // blocked agent is not working, whatever frame its title carries.
+    // questions from their status strings, with and without the session name. Mark
+    // blocked agents as not working, even with a spinner frame in the title.
     for title in [
         "⚠ Action required - ⠙ - Running Write `/Users/fixture/Project… - grok",
         "⚠ Action required - ⠙ - Running Write `/Users/fixture/Project… - Create a.txt containing the word hi - grok",
@@ -1452,7 +1451,7 @@ fn grok_title_segments_decode_state_and_status() {
             "{title:?}"
         );
     }
-    // The working statuses around those prompts stay working.
+    // Preserve the working classification for statuses around those prompts.
     for (title, status) in [
         (
             "⠋ - Waiting for response… - Create a.txt containing the word hi - grok",
@@ -1672,8 +1671,8 @@ fn corpus_positive_states_resolve_exactly() {
             "preview_claude_working_agent",
             include_bytes!("../../tests/corpus/preview_claude_working_agent.bin"),
             &ClaudeSummary,
-            // The `⏺ Agent(…)` row and its `⎿` attachment above the spinner are not
-            // read, and the roster below the box is outside the scan.
+            // Read neither the `⏺ Agent(…)` row nor its `⎿` attachment above the
+            // spinner; exclude the roster below the box from the scan.
             "Fable 5.1 (high) · Hashing…",
             "claude:spinner",
         ),
@@ -1899,10 +1898,9 @@ fn rule_reports_working_classifies_every_emitted_id() {
     }
 }
 
-/// The 0.174.0 fixtures carry the composer rules codex draws when its colour query goes
-/// unanswered. A terminal that answers gets a filled background box instead, textually
-/// the same screen with blank rows for the rules: blank them and require the same
-/// preview.
+/// Replace the composer rules in the 0.174.0 fixtures with blank rows and require the
+/// same preview. Cover both colour-query outcomes: unanswered, with rules; answered,
+/// with a filled background box and blank rows in place of the rules.
 #[test]
 fn corpus_codex_0174_resolves_alike_without_the_composer_rules() {
     let rule = "─".repeat(120);
@@ -2038,10 +2036,9 @@ fn corpus_body_shaped_text_never_extracts() {
         floor("gpt-5.6-sol high · 5.26K used · 28.2K in · 78 out")
     );
 
-    // The same on 0.162.1's alternate screen, before turn details collapsed
-    // by default: `• Ran curl …` and its `└`
-    // output are behind the `• HTTP/2 200` reply bullet, so the scan stops
-    // at the bullet and the marker is reported.
+    // Check the same on 0.162.1's alternate screen, before turn details were collapsed
+    // by default. With `• Ran curl …` and its `└` output behind the `• HTTP/2 200`
+    // reply bullet, stop at the bullet and report the marker.
     let got = corpus(
         include_bytes!("../../tests/corpus/preview_codex_ran_done.bin"),
         &CodexSummary,
