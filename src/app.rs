@@ -55,6 +55,13 @@ const PAINT_MIN: Duration = Duration::from_millis(33);
 /// Maximum time the run loop blocks before checking for termination.
 const WAIT_MAX: Duration = Duration::from_millis(100);
 
+/// Footer hint for an armed jump in the dashboard or Peek.
+pub const JUMP_HINT: &str = "1–9, 0 jump · esc cancel";
+
+/// Jump keys in keyboard order, with `0` last. Use each key's position to look
+/// up its target in `jump_ids`. Draw the key on that task's row.
+const JUMP_KEYS: [char; 10] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+
 /// Return whether the current pass may paint.
 fn paint_due(attached: bool, forced: bool, since_paint: Duration) -> bool {
     attached || forced || since_paint >= PAINT_MIN
@@ -97,6 +104,11 @@ pub enum Mode {
     LoadSession,
     /// Overlay preview of the selected task.
     Peek,
+    /// Armed jump from the dashboard or Peek. Draw the assigned digits until
+    /// the next keypress. On cancellation, return to the previous mode.
+    Jump {
+        from_peek: bool,
+    },
     /// Read-only key-reference overlay.
     Controls,
     /// Full-screen, keystrokes forwarded to the focused task's PTY.
@@ -282,6 +294,11 @@ pub struct App {
     /// snapshot reorders `views` while the palette is open.
     pub find_candidates: Vec<u64>,
     pub find_sel: usize,
+    /// Tagged task IDs captured when the user presses `'`, in `JUMP_KEYS` order.
+    /// In `Mode::Jump`, use these IDs for both drawing labels and choosing an
+    /// attachment target so we keep the same assignments across snapshots,
+    /// even after reordering or tag changes.
+    jump_ids: Vec<u64>,
     // Load-session picker state.
     pub session_names: Vec<String>,
     pub session_sel: usize,
@@ -507,6 +524,7 @@ impl App {
             find_input: EditBuffer::default(),
             find_candidates: Vec::new(),
             find_sel: 0,
+            jump_ids: Vec::new(),
             session_names: Vec::new(),
             session_sel: 0,
             session_recovery: Vec::new(),
@@ -736,6 +754,33 @@ impl App {
         self.select_section_wrap(false);
     }
 
+    /// Save the first `JUMP_KEYS.len()` tagged task IDs in display order and arm
+    /// the jump. If there are no tagged tasks, report `no tagged tasks` and
+    /// keep the current mode.
+    fn arm_jump(&mut self, from_peek: bool) {
+        let order = self.display_order();
+        self.jump_ids = order
+            .into_iter()
+            .filter(|&i| self.views[i].tagged)
+            .map(|i| self.views[i].id)
+            .take(JUMP_KEYS.len())
+            .collect();
+        if self.jump_ids.is_empty() {
+            self.status = Some("no tagged tasks".to_string());
+        } else {
+            self.mode = Mode::Jump { from_peek };
+        }
+    }
+
+    /// Return the digit assigned to task `id` for the current jump, if any.
+    pub fn jump_label(&self, id: u64) -> Option<char> {
+        if !matches!(self.mode, Mode::Jump { .. }) {
+            return None;
+        }
+        let slot = self.jump_ids.iter().position(|&j| j == id)?;
+        Some(JUMP_KEYS[slot])
+    }
+
     /// Select the next tagged task in display order, wrapping as needed.
     /// Start at the first tag when nothing is selected; preserve the selection
     /// when no task is tagged.
@@ -902,7 +947,9 @@ impl App {
             // Synchronize before checking for exit so teardown still runs if the
             // terminal has gone away.
             let watch = match self.mode {
-                Mode::Peek => self.selected_id.map(|id| (id, false)),
+                Mode::Peek | Mode::Jump { from_peek: true } => {
+                    self.selected_id.map(|id| (id, false))
+                }
                 Mode::Attached => self.focused_id.map(|id| (id, true)),
                 _ => None,
             };
@@ -1262,7 +1309,8 @@ impl App {
         // Reserve `Ctrl-]` from children, like `Ctrl-\`. Handle it before mode
         // dispatch to avoid forwarding it through the scrollback catch-all in
         // `on_key_attached`. Ignore it in other modes to preserve prompt input.
-        if is_chord_key(k) {
+        // Route the chord through the jump handler while armed so we only disarm.
+        if is_chord_key(k) && !matches!(self.mode, Mode::Jump { .. }) {
             if matches!(self.mode, Mode::Dashboard | Mode::Peek | Mode::Attached) {
                 self.on_chord(out);
             }
@@ -1278,6 +1326,7 @@ impl App {
             Mode::Rename(_) => self.on_key_rename(k),
             Mode::LoadSession => self.on_key_loadsession(k),
             Mode::Peek => self.on_key_peek(k),
+            Mode::Jump { from_peek } => self.on_key_jump(k, from_peek),
             Mode::Controls => self.on_key_controls(k),
             Mode::Attached => self.on_key_attached(out, k),
             Mode::Disconnected => self.on_key_disconnected(k),
@@ -1323,6 +1372,7 @@ impl App {
                 }
             }
             KeyCode::Char('M') => self.select_next_tagged(),
+            KeyCode::Char('\'') => self.arm_jump(false),
             // Do not mark finished tasks: the mark would be cleared on the
             // next daemon tick, before inclusion in a snapshot.
             KeyCode::Char(']') => {
@@ -1604,7 +1654,39 @@ impl App {
             KeyCode::Enter => self.attach(),
             // Keep the peek overlay open while the restarted task streams output.
             KeyCode::Char('r') => self.rerun_selected(),
+            KeyCode::Char('\'') => self.arm_jump(true),
             _ => {}
+        }
+    }
+
+    /// Restore the mode where the user armed the jump. On an unmodified digit,
+    /// select and attach to its assigned task or report a missing target.
+    /// For other keys, stop after restoring the mode.
+    fn on_key_jump(&mut self, k: KeyEvent, from_peek: bool) {
+        self.mode = if from_peek {
+            Mode::Peek
+        } else {
+            Mode::Dashboard
+        };
+        // Require an unmodified digit to exclude legacy control keys such as
+        // `Ctrl-\` and `Ctrl-]`. With crossterm, expect `Ctrl-4` through
+        // `Ctrl-7` for legacy bytes `0x1C..=0x1F`.
+        let KeyCode::Char(c) = k.code else {
+            return;
+        };
+        if k.modifiers != KeyModifiers::NONE {
+            return;
+        }
+        let Some(slot) = JUMP_KEYS.iter().position(|&d| d == c) else {
+            return;
+        };
+        // Check for removal since arming before attaching.
+        match self.jump_ids.get(slot).copied() {
+            Some(id) if self.task_index(id).is_some() => {
+                self.selected_id = Some(id);
+                self.attach_to(id, Origin::Dashboard);
+            }
+            _ => self.status = Some(format!("no tagged task {c}")),
         }
     }
 
