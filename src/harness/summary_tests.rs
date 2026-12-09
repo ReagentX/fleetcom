@@ -40,7 +40,7 @@ fn corpus(bytes: &[u8], adapter: &dyn SummaryAdapter, cols: u16) -> Resolved {
     let mut emu = Emulator::new(CORPUS_LINES as u16, cols, 2000);
     emu.process(bytes);
     let mut st = PreviewState::new();
-    let p = st.resolve(Instant::now(), &emu, Some(adapter), None);
+    let p = st.resolve(Instant::now(), &emu, Some(adapter));
     (p.text.clone(), p.source, p.rule, p.working)
 }
 
@@ -324,7 +324,7 @@ fn title_tier_renders_the_normalized_title() {
     emu.process(b"\x1b[?1049h\x1b]0;\xe2\x9c\xa2 Claude Code\x07conversation body");
     let mut st = PreviewState::new();
     let p = st
-        .resolve(Instant::now(), &emu, Some(&ClaudeSummary), None)
+        .resolve(Instant::now(), &emu, Some(&ClaudeSummary))
         .clone();
     assert_eq!(
         (p.text.as_str(), p.source, p.rule, p.working),
@@ -332,7 +332,7 @@ fn title_tier_renders_the_normalized_title() {
     );
 
     let mut st = PreviewState::new();
-    let p = st.resolve(Instant::now(), &emu, None, None).clone();
+    let p = st.resolve(Instant::now(), &emu, None).clone();
     assert_eq!(
         (p.text.as_str(), p.source, p.working),
         ("✢ Claude Code", PreviewSource::Title, false),
@@ -346,7 +346,7 @@ fn title_tier_renders_the_normalized_title() {
     );
     let mut st = PreviewState::new();
     let p = st
-        .resolve(Instant::now(), &quadrant, Some(&ClaudeSummary), None)
+        .resolve(Instant::now(), &quadrant, Some(&ClaudeSummary))
         .clone();
     assert_eq!(
         (p.text.as_str(), p.source, p.rule, p.working),
@@ -1869,7 +1869,7 @@ fn corpus_positive_states_resolve_exactly() {
 }
 
 /// Check every emitted rule ID against its working classification. Require `None`
-/// for unregistered IDs such as registry rules, typos, and IDs from future adapters.
+/// for unregistered IDs such as typos and IDs from future adapters.
 /// Fail if an adapter adds a matcher without adding its classification here.
 #[test]
 fn rule_reports_working_classifies_every_emitted_id() {
@@ -1883,17 +1883,16 @@ fn rule_reports_working_classifies_every_emitted_id() {
         ("codex:ran", false),
         ("codex:worked", false),
         ("grok:worked", false),
+        ("osc7501:working", true),
+        ("osc7501:blocked", false),
+        ("osc7501:done", false),
+        ("osc7501:idle", false),
+        ("osc7501:error", false),
     ];
     for (rule, working) in table {
         assert_eq!(rule_reports_working(rule), Some(working), "{rule}");
     }
-    for rule in [
-        "claude:registry-approval",
-        "claude:registry-waiting",
-        "claude:spinne",
-        "claude:",
-        "",
-    ] {
+    for rule in ["osc7501:clear", "claude:spinne", "claude:", ""] {
         assert_eq!(rule_reports_working(rule), None, "{rule:?}");
     }
 }
@@ -2164,11 +2163,85 @@ fn corpus_non_agent_tuis_keep_their_tiers() {
         assert!(emu.alternate_screen(), "{name}: alt screen active at cut");
         let mut st = PreviewState::new();
         let with = st
-            .resolve(Instant::now(), &emu, Some(&ClaudeSummary), None)
+            .resolve(Instant::now(), &emu, Some(&ClaudeSummary))
             .clone();
         let mut st = PreviewState::new();
-        let without = st.resolve(Instant::now(), &emu, None, None).clone();
+        let without = st.resolve(Instant::now(), &emu, None).clone();
         assert_eq!(with, without, "{name}: the adapter must change nothing");
         assert_eq!(with.source, PreviewSource::Marker, "{name}");
     }
+}
+
+/// `fixture`, then one OSC 7501 record: `fields`, the base64 of `msg` when
+/// given, and the terminator `end` (`"\x07"` or `"\x1b\\"`). Synthetic on
+/// purpose: raw probe captures carry real session URLs.
+fn with_status(fixture: &[u8], fields: &str, msg: Option<&str>, end: &str) -> Vec<u8> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    let msg = msg.map_or_else(String::new, |m| format!(":msg={}", B64.encode(m)));
+    let mut bytes = fixture.to_vec();
+    bytes.extend_from_slice(format!("\x1b]7501;{fields}{msg}{end}").as_bytes());
+    bytes
+}
+
+/// Corpus screens under a program status: the status sets the state and the
+/// rule, and supplies the words when it has its own.
+#[test]
+fn corpus_program_status_outranks_the_screen() {
+    // claude waiting on a background shell: the main thread is idle and no
+    // spinner row is drawn, so only the status knows it is working.
+    let bytes = with_status(
+        include_bytes!("../../tests/corpus/preview_claude_idle.bin"),
+        "state=working:app=claude-code",
+        Some("1 shell still running"),
+        "\x07",
+    );
+    assert_eq!(
+        corpus(&bytes, &ClaudeSummary, 120),
+        anchor(
+            "Fable 5.1 (high) · 1 shell still running",
+            "osc7501:working"
+        ),
+        "claude background shell"
+    );
+
+    // omp's permission prompt, ST-terminated as omp sends it.
+    let bytes = with_status(
+        include_bytes!("../../tests/corpus/preview_omp_idle.bin"),
+        "state=blocked:kind=permission:app=omp",
+        Some("Allow tool: bash Command: echo hi"),
+        "\x1b\\",
+    );
+    assert_eq!(
+        corpus(&bytes, &OmpSummary, 120),
+        anchor("Allow tool: bash Command: echo hi", "osc7501:blocked"),
+        "omp permission"
+    );
+
+    // codex's failed turn: no `msg`, so the bare state names it, under the
+    // model label its status line shows.
+    let bytes = with_status(
+        include_bytes!("../../tests/corpus/preview_codex_idle.bin"),
+        "state=error:app=codex",
+        None,
+        "\x1b\\",
+    );
+    assert_eq!(
+        corpus(&bytes, &CodexSummary, 120),
+        anchor("GPT-6.1-Sol high · error", "osc7501:error"),
+        "codex error"
+    );
+
+    // An idle status over claude's spinner row: the status's state wins, and
+    // the spinner row supplies the words.
+    let bytes = with_status(
+        include_bytes!("../../tests/corpus/preview_claude_working.bin"),
+        "state=idle:app=claude-code",
+        None,
+        "\x07",
+    );
+    assert_eq!(
+        corpus(&bytes, &ClaudeSummary, 120),
+        anchor("Fable 5.1 (high) · Moonwalking…", "osc7501:idle"),
+        "claude idle over a spinner"
+    );
 }

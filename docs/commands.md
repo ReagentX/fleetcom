@@ -59,7 +59,7 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 
 Look for marks in the row's two leading columns, aligned left with `◆` before `⚑`.
 
-When you run an agent, Fleetcom shows `●` while the CLI reports an active turn. Launch from the Agent page to add session resume on rerun and blocked-state detection through the agent's registry.
+When you run an agent, Fleetcom shows `●` while the CLI reports an active turn, and the preview names what a blocked agent waits for, such as `awaiting approval`. Both work alike for hand-typed commands and Agent-page launches. Launch from the Agent page to add session resume on rerun.
 
 After 10 seconds without output, Fleetcom moves the task under Idle. It shows `∙` unless the agent's CLI reports an active turn, in which case it shows `●`.
 
@@ -232,7 +232,7 @@ Bindings are arranged in two columns. At limited height, group headers are omitt
 
 Use peek to view the selected task's live screen (the last screenful) in a centered box over the dashboard. Use `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, `r` to rerun a finished task or start a stopped one, or `Space`, `Esc`, or `q` to close.
 
-Read the source of the row's dashboard preview in the footer's `preview:` segment: `floor` (the last non-blank row of the live screen), `marker` (a full-screen program with no usable title), `title` (the child's window title), or `anchor/<rule>` (a recognized agent status, tagged with the matcher that produced it). On the alternate screen, any current title is rendered; recognized title formats are normalized first. On the primary screen, only a retained title recognized by the task's agent adapter is rendered. Otherwise, `floor` is used. Most rules name a screen matcher, such as `claude:spinner` or `codex:approval-menu`. The `claude:registry-approval` and `claude:registry-waiting` rules instead come from Claude's on-disk session status.
+Read the source of the row's dashboard preview in the footer's `preview:` segment: `floor` (the last non-blank row of the live screen), `marker` (a full-screen program with no usable title), `title` (the child's window title), or `anchor/<rule>` (a recognized agent status, tagged with the matcher that produced it). On the alternate screen, any current title is rendered; recognized title formats are normalized first. On the primary screen, only a retained title recognized by the task's agent adapter is rendered. Otherwise, `floor` is used. Most rules name a screen matcher, such as `claude:spinner` or `codex:approval-menu`. The `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, and `osc7501:error` rules instead come from the status the agent reports over OSC 7501, which outranks every screen matcher. When that status carries no message of its own, its preview text comes from the source below it.
 
 ## Attached
 
