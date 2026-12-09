@@ -276,6 +276,60 @@ fn decode_msg(raw: &[u8]) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
+/// OSC 52 selector of the marker [`InFlight::push`] emits. vte hands OSC 52 to
+/// `Handler::clipboard_store` with the selector's first byte. `f` is no
+/// clipboard selector (`c`, `p`, `s`), so the emulator's handler can claim it
+/// without shadowing a real store.
+pub(super) const MARKER_SELECTOR: u8 = b'f';
+
+/// Upper bound on records awaiting their marker. Records wait only inside an
+/// open `?2026` frame, which vte caps at 2 MiB; the bound caps what a child can
+/// make the emulator hold.
+const IN_FLIGHT_MAX: usize = 256;
+
+/// Records scanned from the raw stream, each waiting for vte to reach its
+/// position.
+///
+/// vte holds every byte of an open `?2026` frame and replays them when the
+/// frame lands, so an RIS or alternate-screen switch in the frame takes effect
+/// only then. A record applied on arrival would see the screen as it was before
+/// the frame. Instead, each record is queued and a marker, `ESC ] 52 ; f ;
+/// <token> BEL`, is fed to vte right after it. vte reaches the marker at
+/// exactly the record's byte position, frame or not, and the handler applies the
+/// record there. The marker carries only the token: vte keeps at most 1024
+/// bytes of one OSC, less than a record may hold.
+#[derive(Default)]
+pub(super) struct InFlight {
+    records: std::collections::VecDeque<(u64, Record)>,
+    next_token: u64,
+}
+
+impl InFlight {
+    /// Queue `record` and return the marker bytes to feed vte after it.
+    pub(super) fn push(&mut self, record: Record) -> Vec<u8> {
+        let token = self.next_token;
+        self.next_token += 1;
+        if self.records.len() == IN_FLIGHT_MAX {
+            // The dropped record's marker later finds nothing and is ignored.
+            self.records.pop_front();
+        }
+        self.records.push_back((token, record));
+        format!("\x1b]52;{};{token}\x07", char::from(MARKER_SELECTOR)).into_bytes()
+    }
+
+    /// The record a marker with `payload` stands for. Markers reach the handler
+    /// in push order, so a genuine marker always names the oldest queued
+    /// record. Any other payload (a child's own `ESC]52;f;…`, or the marker of
+    /// a record dropped at the cap) yields nothing and leaves the queue intact.
+    pub(super) fn take(&mut self, payload: &[u8]) -> Option<Record> {
+        let token: u64 = std::str::from_utf8(payload).ok()?.parse().ok()?;
+        match self.records.front() {
+            Some((t, _)) if *t == token => self.records.pop_front().map(|(_, r)| r),
+            _ => None,
+        }
+    }
+}
+
 /// A status and the alternate-screen epoch it was set in; `None` when it was
 /// set on the primary screen.
 struct Stamped {
@@ -297,13 +351,17 @@ impl Stamped {
 /// codex's startup trust and update dialogs exist on the wire only as
 /// id-scoped `blocked` records, sent before its first id-less record. So until
 /// an id-less record arrives, an open id-scoped `blocked` stands in for the
-/// main status. After that, id-scoped records are claude's and grok's children,
-/// which duplicate or sit under the main status, and are ignored.
+/// main status. While a main status is current, id-scoped records are claude's
+/// and grok's children, which duplicate or sit under it, and are ignored.
+///
+/// The suppression lasts exactly as long as the main status. An alt-screen
+/// TUI that exits without `clear` (crashed, killed) leaves an expired main
+/// behind; a codex started next in the same PTY must still get its startup
+/// dialogs, so an expired main suppresses nothing.
 #[derive(Default)]
 pub(super) struct StatusSlot {
+    /// The last id-less status, possibly expired: see [`Self::main_at`].
     main: Option<Stamped>,
-    /// Set by the first id-less non-`clear` record since the last reset.
-    main_seen: bool,
     /// Open id-scoped `blocked` records, oldest first.
     standins: Vec<(Vec<u8>, Stamped)>,
 }
@@ -318,10 +376,9 @@ impl StatusSlot {
             (None, Change::Clear) => self.reset(),
             (None, Change::Set(status)) => {
                 self.main = Some(Stamped { status, alt_epoch });
-                self.main_seen = true;
                 self.standins.clear();
             }
-            (Some(_), _) if self.main_seen => {}
+            (Some(_), _) if self.main_at(alt_epoch).is_some() => {}
             (Some(id), Change::Set(status)) if matches!(status.state, State::Blocked(_)) => {
                 self.standins.retain(|(open, _)| *open != id);
                 if self.standins.len() == STANDIN_MAX {
@@ -340,16 +397,20 @@ impl StatusSlot {
     }
 
     /// The status in effect when the current alternate-screen epoch is `now`
-    /// (`None` on the primary screen): the main status once one has arrived,
-    /// else the most recent open stand-in.
+    /// (`None` on the primary screen): the main status while it is current,
+    /// else the most recent current stand-in.
     pub(super) fn current(&self, now: Option<u64>) -> Option<&ProgramStatus> {
-        if self.main_seen {
-            return self.main.as_ref()?.current_at(now);
-        }
-        self.standins
-            .iter()
-            .rev()
-            .find_map(|(_, stamped)| stamped.current_at(now))
+        self.main_at(now).or_else(|| {
+            self.standins
+                .iter()
+                .rev()
+                .find_map(|(_, stamped)| stamped.current_at(now))
+        })
+    }
+
+    /// The main status, if one was set and is current at `now`.
+    fn main_at(&self, now: Option<u64>) -> Option<&ProgramStatus> {
+        self.main.as_ref()?.current_at(now)
     }
 }
 
