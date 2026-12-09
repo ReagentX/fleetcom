@@ -9,3 +9,4 @@ pub mod emulator;
 #[cfg(test)]
 mod golden;
 pub mod input;
+pub mod program_status;

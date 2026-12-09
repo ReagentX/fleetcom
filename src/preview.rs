@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use crate::{
     harness::summary::rule_reports_working,
     protocol::{Preview, PreviewSource},
+    terminal::program_status::ProgramStatus,
 };
 
 // Holds use elapsed time because tick intervals range from the 8 ms frame
@@ -41,6 +42,17 @@ pub trait ScreenFacts {
     /// The floor snapshotted at the most recent alt-screen exit: what the
     /// 1049l restore left visible; `None` before the first exit.
     fn alt_leave_floor(&self) -> Option<&str>;
+    /// The status the program reported over OSC 7501; `None` when none was
+    /// sent, or when it was cleared, reset by RIS, or set on the alternate
+    /// screen by an alt session that has since ended.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "preview resolution starts reading the status in the next change"
+        )
+    )]
+    fn program_status(&self) -> Option<&ProgramStatus>;
 }
 
 /// Display-only status and model-label extraction for one agent CLI.
@@ -342,6 +354,8 @@ mod tests {
         /// Floor at the last `leave_alt`, mirroring the emulator's
         /// alt-exit snapshot.
         alt_leave_floor: Option<String>,
+        /// OSC 7501 status, mirroring `Emulator::program_status`.
+        program_status: Option<ProgramStatus>,
         floor_calls: Cell<usize>,
     }
 
@@ -354,6 +368,7 @@ mod tests {
                 primary_title: None,
                 floor: floor.into(),
                 alt_leave_floor: None,
+                program_status: None,
                 floor_calls: Cell::new(0),
             }
         }
@@ -433,6 +448,10 @@ mod tests {
 
         fn alt_leave_floor(&self) -> Option<&str> {
             self.alt_leave_floor.as_deref()
+        }
+
+        fn program_status(&self) -> Option<&ProgramStatus> {
+            self.program_status.as_ref()
         }
     }
 
