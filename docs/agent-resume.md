@@ -67,7 +67,7 @@ The first line of the capture file is the parent Claude process's PID; the rest 
 
 Claude session records are also available at `<claude-home>/sessions/<pid>.json`, one per session. The direct path for the task leader's PID is read.
 
-A record is accepted only when its `kind` is `interactive` and its `pid`, `cwd`, and `startedAt` match the task. The PID must match the filename, the working directories must be identical or resolve to the same path, and the process start must fall within 30 seconds of the task spawn. Missing, malformed, or mismatched records are ignored. Only the session ID is read from a matching record; its `status` and `waitingFor` fields are not. Blocked status comes from the OSC 7501 status claude reports, for managed and literal tasks alike (see the [preview cascade](commands.md#peek)).
+Accept a record only with `kind` set to `interactive` and `pid`, `cwd`, and `startedAt` corresponding to the task: require the filename's PID, an identical working directory or one resolving to the same path, and a process start within 30 seconds of the task spawn. Ignore missing, malformed, or mismatched records. Read only the session ID from an accepted record; ignore `status` and `waitingFor`. For blocked status, use Claude's OSC 7501 reports for managed and literal tasks alike (see the [preview cascade](commands.md#peek)).
 
 Validate hook captures and look up registry records using the task leader's PID. With direct execution in a managed launch, this is the Claude process. Reject other PID stamps and try the next source, so you can still follow a conversation selected after launch, including through `/clear`, through its registry record.
 

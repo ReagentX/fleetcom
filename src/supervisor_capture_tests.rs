@@ -2152,8 +2152,8 @@ fn tick_until_preview(
     last.expect("a Tasks snapshot must carry the task's preview")
 }
 
-/// A blocked record the child prints reaches the dashboard as the anchor tier;
-/// once the child exits, the frozen preview drops it.
+/// Display a child's blocked report as an anchor preview, then exclude it
+/// when freezing the preview after child exit.
 #[test]
 fn program_status_reaches_the_dashboard_preview() {
     let dir = scratch("program_status");
@@ -2184,8 +2184,7 @@ fn program_status_reaches_the_dashboard_preview() {
         "a blocked record must reach the dashboard as the anchor tier"
     );
 
-    // The status outlives the process in the emulator; the frozen preview
-    // must not show it.
+    // Exclude the retained emulator status from the frozen preview after exit.
     std::fs::write(&done, b"").unwrap();
     let id = s.tasks[0].id;
     wait_exited(&mut s, id);

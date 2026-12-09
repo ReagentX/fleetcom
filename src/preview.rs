@@ -25,10 +25,9 @@ pub const MARKER: &str = "full-screen";
 
 /// Read-only emulator state consumed by one preview-resolution step.
 pub trait ScreenFacts {
-    /// Change counter for every other fact this trait exposes: it advances
-    /// whenever any of them can change (each `process` call, each
-    /// sync-frame landing, `resize`). Resolution relies on this: an
-    /// unchanged revision means an unchanged screen and status.
+    /// Change counter for all screen and status facts. Increment on each
+    /// `process` call, sync-frame landing, and `resize`. Reuse the cached
+    /// preview candidate while the revision is unchanged.
     fn revision(&self) -> u64;
     fn alternate_screen(&self) -> bool;
     fn title(&self) -> Option<&str>;
@@ -82,8 +81,8 @@ pub trait SummaryAdapter: Sync {
 ///    adapter recognizes and normalizes it
 /// 5. primary screen: the live floor
 ///
-/// Classify tiers 1 and 2 as Anchor. A status owns the state but not always
-/// the words: without text of its own, it takes the text tiers 2–5 resolve.
+/// Classify tiers 1 and 2 as Anchor. Use reported status for activity;
+/// without a message, use the preview text resolved from tiers 2–5.
 fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
     let Some(status) = screen.program_status() else {
         return screen_cascade(screen, adapter);
@@ -94,7 +93,7 @@ fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> P
             adapter.and_then(|a| a.model_label(&screen.live_rows())),
             text,
         ),
-        // Tiers 2–5 already prefix the label where they apply one.
+        // Keep the model label already included at the qualifying lower tier.
         None => screen_cascade(screen, adapter).text,
     };
     Preview {
@@ -106,11 +105,11 @@ fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> P
     }
 }
 
-/// The status's own preview text, if it carries one, and its rule ID. `None`
-/// defers to the screen for the words; `idle` always does, `msg` or not.
-/// `done` reads as idle with its `msg` as the text: the agents disagree on how
-/// long it lasts (until a keypress, until the next prompt, only while
-/// unfocused), so it marks no state of its own.
+/// Return the reported preview text and rule ID, or `None` for text when
+/// falling back to the screen. Always use screen text for `idle`, even with
+/// `msg`. Treat `done` as idle with optional message text: agents report it
+/// for different durations (until a keypress, until the next prompt, or only
+/// while unfocused), so do not assign it a separate activity state.
 fn status_text(status: &ProgramStatus) -> (Option<String>, &'static str) {
     let msg = status.msg.clone();
     match status.state {
@@ -155,7 +154,7 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
                 source: PreviewSource::Anchor,
                 rule: Some(rule),
                 frozen: false,
-                // An unclassified rule claims nothing: `working` stays false.
+                // Keep `working` false for an unclassified rule.
                 working: rule_reports_working(rule).unwrap_or(false),
             };
         }
@@ -212,7 +211,7 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
 #[derive(Debug)]
 pub struct PreviewState {
     rendered: Preview,
-    /// Last cascade output, carried while the revision is unchanged.
+    /// Last cascade output, cached until the revision changes.
     candidate: Preview,
     /// Start of the demotion hold: the first resolution whose candidate ranked below
     /// the rendered source. Keep this timestamp when a lower-ranked candidate changes
@@ -221,9 +220,9 @@ pub struct PreviewState {
     downgrade_pending_since: Option<Instant>,
     /// Instant of the last rendered title: the min-hold deadline base.
     last_title_render: Option<Instant>,
-    /// Revision the candidate was resolved at. A status record arrives
-    /// inside `process`, which bumps the revision, so the revision alone
-    /// covers the status too: see [`ScreenFacts::revision`].
+    /// Revision at the last candidate resolution. Increment the revision in
+    /// `process` for status records as well as screen changes; use it to
+    /// invalidate the cached candidate. See [`ScreenFacts::revision`].
     last_revision: Option<u64>,
     /// Whether the rendered preview was committed on the alternate screen.
     /// Finalization combines this with the exit snapshot to detect a restored
@@ -249,11 +248,11 @@ impl PreviewState {
         self.rendered.frozen
     }
 
-    /// Resolve the rendered preview against the current screen. `now` is a parameter,
-    /// never read internally, so tests drive the holds with synthetic instants. The
-    /// candidate is recomputed only when the revision changed; commit the carried
-    /// value on hold expiry without a rescan. `adapter` is fixed for the task's
-    /// lifetime.
+    /// Resolve the rendered preview against the current screen. Use the supplied
+    /// `now` rather than reading the clock, so tests can control hold durations.
+    /// Recompute the candidate only after a revision change; commit the cached
+    /// value on hold expiry without a rescan. Use the same `adapter` throughout
+    /// the task's lifetime.
     pub fn resolve(
         &mut self,
         now: Instant,
@@ -331,14 +330,12 @@ impl PreviewState {
         self.rendered_under_alt = alt;
     }
 
-    /// Freeze the preview once output is complete: the final screen is
-    /// resolved without hold timers, retained primary titles, or the program
-    /// status. The process is gone, so its last reported state describes
-    /// nothing; omp killed by SIGTERM leaves `working` standing.
-    /// If an alternate-screen render is followed only by restoration of the
-    /// snapshotted primary floor, the rendered preview is retained. A
-    /// different final floor is resolved normally.
-    /// Repeated calls are no-ops.
+    /// Freeze the preview once output is complete. Resolve the final screen
+    /// without hold timers, retained primary titles, or reported program status:
+    /// after child exit, disregard status such as `working` left by omp on SIGTERM.
+    /// Retain the rendered preview when alternate-screen teardown restores only
+    /// the snapshotted primary floor. Resolve a different final floor normally.
+    /// Do nothing on repeated calls.
     pub fn finalize(&mut self, screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) {
         if self.rendered.frozen {
             return;
@@ -576,9 +573,9 @@ mod tests {
         assert_eq!(p.text, "Working");
     }
 
-    /// Every row of the status mapping, with and without `msg`, against a
-    /// floor and no adapter: the status applies to a hand-typed agent too.
-    /// `working` follows the state alone, and the rule table agrees.
+    /// Check every status mapping, with and without `msg`, against a floor
+    /// without an adapter, as for a hand-typed agent. Determine `working` from
+    /// reported state alone and check agreement with the rule table.
     #[test]
     fn a_status_maps_every_state_to_an_anchor() {
         use Kind::{Auth, Permission, Question};
@@ -662,8 +659,8 @@ mod tests {
         }
     }
 
-    /// Without text of its own, a status takes the words of whichever lower
-    /// tier wins, and keeps the state for itself.
+    /// Use text from the next qualifying tier when no message was reported,
+    /// but determine activity from reported state.
     #[test]
     fn a_status_takes_its_text_from_every_lower_tier() {
         let resolve = |s: &FakeScreen, a: Option<&dyn SummaryAdapter>| {
@@ -679,7 +676,7 @@ mod tests {
             )
         };
 
-        // Adapter anchor: its label prefix arrives with it, once.
+        // Keep the adapter anchor's model label prefix exactly once.
         let mut s = FakeScreen::alt_titled("shell", "app");
         s.set_status(State::Working, None);
         let adapter = StubAdapter::working(Some("model-x"));
@@ -705,7 +702,7 @@ mod tests {
         s.set_status(State::Working, None);
         assert_eq!(resolve(&s, None), working("last row"));
 
-        // An idle status keeps a working anchor's words but not its claim.
+        // Keep the working anchor's text, but prefer reported idle activity.
         let mut s = FakeScreen::primary("✻ Hashing…");
         s.set_status(State::Idle, None);
         let spinner = StubAdapter {
@@ -724,8 +721,8 @@ mod tests {
         );
     }
 
-    /// The status's own text carries the adapter's model label; text from an
-    /// adapter anchor below already has it and is not prefixed again.
+    /// Prefix reported text with the adapter's model label. Keep the existing
+    /// prefix when using text from an adapter anchor below it.
     #[test]
     fn a_status_prefixes_the_label_once() {
         let adapter = StubAdapter::working(Some("model-x"));
@@ -746,8 +743,8 @@ mod tests {
         assert_eq!(text(State::Idle, Some("ignored")), "model-x · Working");
     }
 
-    /// A status change on an otherwise static screen reaches the cascade, and
-    /// clearing it demotes through the standard hold.
+    /// Recompute the candidate after a status change on an otherwise static
+    /// screen. Apply the standard demotion hold after clearing the status.
     #[test]
     fn a_status_change_on_a_static_screen_re_resolves() {
         let t0 = Instant::now();
@@ -755,8 +752,8 @@ mod tests {
         let mut s = FakeScreen::primary("last row");
         assert_eq!(st.resolve(t0, &s, None).source, PreviewSource::Floor);
 
-        // The emulator bumps the revision on the `process` call that carries
-        // the record; `set_status` does the same.
+        // Increment the revision in `set_status`, as in `Emulator::process`
+        // when parsing a status record.
         s.set_status(State::Blocked(Some(Kind::Permission)), None);
         let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
@@ -777,8 +774,8 @@ mod tests {
         );
     }
 
-    /// The real emulator: a chunk holding only a 7501 record moves nothing on
-    /// screen, yet re-resolves the candidate.
+    /// Recompute the candidate after parsing only a 7501 record, even without
+    /// visible screen changes. Check with the real emulator.
     #[test]
     fn a_record_alone_re_resolves_through_the_emulator() {
         let t0 = Instant::now();
@@ -800,8 +797,7 @@ mod tests {
         );
     }
 
-    /// Finalization resolves the final screen without the status: the
-    /// process is gone, and its last report describes nothing.
+    /// Disregard reported status when finalizing the preview after child exit.
     #[test]
     fn finalize_ignores_the_status() {
         let t0 = Instant::now();

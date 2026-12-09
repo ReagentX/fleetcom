@@ -2172,9 +2172,9 @@ fn corpus_non_agent_tuis_keep_their_tiers() {
     }
 }
 
-/// `fixture`, then one OSC 7501 record: `fields`, the base64 of `msg` when
-/// given, and the terminator `end` (`"\x07"` or `"\x1b\\"`). Synthetic on
-/// purpose: raw probe captures carry real session URLs.
+/// Append one OSC 7501 record to `fixture`: `fields`, base64-encoded `msg`
+/// when supplied, and the BEL or ST terminator `end`. Use synthetic records to
+/// exclude the real session URLs in raw probe captures.
 fn with_status(fixture: &[u8], fields: &str, msg: Option<&str>, end: &str) -> Vec<u8> {
     use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
     let msg = msg.map_or_else(String::new, |m| format!(":msg={}", B64.encode(m)));
@@ -2183,12 +2183,11 @@ fn with_status(fixture: &[u8], fields: &str, msg: Option<&str>, end: &str) -> Ve
     bytes
 }
 
-/// Corpus screens under a program status: the status sets the state and the
-/// rule, and supplies the words when it has its own.
+/// Prefer reported state, rule, and message over corpus screen matches.
 #[test]
 fn corpus_program_status_outranks_the_screen() {
-    // claude waiting on a background shell: the main thread is idle and no
-    // spinner row is drawn, so only the status knows it is working.
+    // Claude draws no spinner while its main thread is idle waiting on a
+    // background shell. Use the reported status to identify ongoing work.
     let bytes = with_status(
         include_bytes!("../../tests/corpus/preview_claude_idle.bin"),
         "state=working:app=claude-code",
@@ -2217,8 +2216,8 @@ fn corpus_program_status_outranks_the_screen() {
         "omp permission"
     );
 
-    // codex's failed turn: no `msg`, so the bare state names it, under the
-    // model label its status line shows.
+    // For a failed Codex turn without `msg`, use the bare state and prefix
+    // it with the model label from the status line.
     let bytes = with_status(
         include_bytes!("../../tests/corpus/preview_codex_idle.bin"),
         "state=error:app=codex",
@@ -2231,8 +2230,8 @@ fn corpus_program_status_outranks_the_screen() {
         "codex error"
     );
 
-    // An idle status over claude's spinner row: the status's state wins, and
-    // the spinner row supplies the words.
+    // Prefer Claude's reported idle state over its spinner row, but keep
+    // the spinner text when no message was reported.
     let bytes = with_status(
         include_bytes!("../../tests/corpus/preview_claude_working.bin"),
         "state=idle:app=claude-code",

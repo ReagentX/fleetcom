@@ -42,9 +42,9 @@ use crate::preview::SummaryAdapter;
 /// `blocked kind=permission` record without a `msg`.
 pub const AWAITING_APPROVAL: &str = "awaiting approval";
 
-/// Classify each emitted anchor rule ID as working or idle. Return `None` for IDs
-/// nothing emits. List every emitted ID, the adapters' and the OSC 7501 tier's
-/// (`crate::preview`), so the corpus test covers each classification.
+/// Classify each emitted anchor rule ID as working or idle. Return `None` for
+/// unknown IDs. Include every ID from the adapters and the OSC 7501 tier
+/// (`crate::preview`) to check every classification in the corpus test.
 pub fn rule_reports_working(rule: &str) -> Option<bool> {
     match rule {
         "claude:spinner" | "codex:working" | "grok:spinner" | "osc7501:working" => Some(true),

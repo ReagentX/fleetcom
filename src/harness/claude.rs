@@ -83,8 +83,8 @@ struct SessionRecord {
     started_at: u128,
 }
 
-/// Parse one interactive registry record. Malformed records and other `kind`
-/// values return `None`; `status` is not read.
+/// Parse one interactive registry record. Return `None` for malformed records
+/// and other `kind` values. Ignore `status`.
 fn parse_record(text: &str) -> Option<SessionRecord> {
     let v = jzon::parse(text).ok()?;
     if v["kind"].as_str()? != "interactive" {
@@ -439,7 +439,7 @@ mod tests {
         assert!(record_for_pid(LIVE_PID, cwd, spawned, Some(&bare)).is_none());
     }
 
-    /// No `status` value, or its absence, invalidates the session ID.
+    /// Accept the session ID regardless of `status`, including its absence.
     #[test]
     fn record_for_pid_keeps_the_id_under_an_unread_status() {
         let home = temp("claude_registry_status");

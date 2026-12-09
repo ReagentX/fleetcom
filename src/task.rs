@@ -71,10 +71,9 @@ pub struct Task {
     pub group: Option<String>,
     /// Custom display name; `None` means unnamed.
     pub name: Option<String>,
-    /// Harness for a managed task's session-ID reads. Build the
-    /// argv through this harness on launch and rerun, with no intervening shell.
-    /// `None` for literal tasks: never read a harness channel for those tasks or
-    /// edit their command text.
+    /// Harness for a managed task's session-ID reads. Build argv through this
+    /// harness on launch and rerun, with no intervening shell. For literal tasks,
+    /// use `None`: never read a harness channel or edit their command text.
     pub harness: Option<&'static dyn crate::harness::Harness>,
     /// Display-only summary adapter selected from the command's first word,
     /// for literal and managed tasks alike.
