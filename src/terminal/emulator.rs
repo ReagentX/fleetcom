@@ -20,6 +20,9 @@ use alacritty_terminal::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
+use super::program_status::{
+    InFlight, MARKER_SELECTOR, ProgramStatus, Scanner, Sequence, StatusSlot,
+};
 use crate::{
     format::prefix_bytes,
     preview::ScreenFacts,
@@ -129,7 +132,7 @@ fn is_bidi_control(c: char) -> bool {
 /// formatting controls, collapse each whitespace run to one space, trim the
 /// ends, cap at [`TITLE_MAX_BYTES`] on a char boundary. Empty output means
 /// the caller must unset its capture: a blank label is never displayed.
-fn sanitize_title(raw: &str) -> String {
+pub(super) fn sanitize_title(raw: &str) -> String {
     let mut out = String::new();
     for c in raw.chars() {
         // `is_control` is category Cc: C0, DEL, and C1.
@@ -172,9 +175,10 @@ const MAX_ZEROWIDTH: usize = 16;
 const SWEEP_INTERVAL_BYTES: usize = 256 * 1024;
 
 /// One task's parser, terminal grid, and buffered probe responses, plus the
-/// facts observed while parsing: OSC 52 stores, alternate-screen and title
-/// transitions, a grid revision counter, and the zero-width sweep budget.
-/// The parser and grid advance together under the same caller-held lock.
+/// facts observed while parsing: OSC 52 stores, OSC 7501 program status,
+/// alternate-screen and title transitions, a grid revision counter, and the
+/// zero-width sweep budget. The parser and grid advance together under the
+/// same caller-held lock.
 pub struct Emulator {
     term: Term<ProbeSink>,
     parser: Processor,
@@ -183,6 +187,12 @@ pub struct Emulator {
     clipboard: ClipboardStores,
     /// Have [`ObservedTerm`] update title state for each parser event.
     alt_title: AltTitleState,
+    /// Finds OSC 7501 sequences in the raw stream; vte never surfaces them.
+    status_scanner: Scanner,
+    /// The current OSC 7501 status.
+    program_status: StatusSlot,
+    /// OSC 7501 records scanned but not yet reached by vte.
+    in_flight: InFlight,
     /// Bumped once per grid advance; cheap change detection for consumers
     /// that poll the grid.
     revision: u64,
@@ -269,28 +279,72 @@ impl Emulator {
             responses,
             clipboard: ClipboardStores::default(),
             alt_title: AltTitleState::default(),
+            status_scanner: Scanner::default(),
+            program_status: StatusSlot::default(),
+            in_flight: InFlight::default(),
             revision: 0,
             bytes_since_sweep: 0,
         }
     }
 
-    /// Parse raw child output into the grid. Returns the probe replies the
-    /// backend generated that pass the allowlist, in generation order; the
-    /// caller owns delivering them to the child.
+    /// Parse raw child output into the grid and apply the OSC 7501 records it
+    /// carries. Returns the replies for the child, in generation order: the
+    /// backend's probe replies that pass the allowlist, and an answer to each
+    /// OSC 7501 query. The caller owns delivering them.
     pub fn process(&mut self, bytes: &[u8]) -> Vec<String> {
-        let mut observed = ObservedTerm {
-            term: &mut self.term,
-            alt_title: &mut self.alt_title,
-            clipboard: &mut self.clipboard,
-        };
-        self.parser.advance(&mut observed, bytes);
+        let mut replies = Vec::new();
+        let mut rest = bytes;
+        // Split the chunk at the end of each 7501 sequence. claude emits 7501
+        // only if the answer to its query reaches it before the reply to the
+        // DA1 it sends right after, often in the same write. Advancing vte up
+        // to the query's end and draining first puts the answer at the query's
+        // byte position among the backend's replies; inside an open `?2026`
+        // frame the answer still leaves on arrival, ahead of the DA1 reply vte
+        // generates when the frame lands.
+        //
+        // A record is not applied here: an open frame holds the RIS and
+        // alternate-screen switches before it until the frame lands. Its marker
+        // goes to vte right after it instead, and the handler applies the record
+        // when vte reaches that position (see `InFlight`).
+        while let Some((end, sequence)) = self.status_scanner.next(rest) {
+            replies.extend(self.advance(&rest[..end]));
+            match sequence {
+                Sequence::Query(terminator) => replies.push(terminator.answer().to_owned()),
+                Sequence::Record(record) => {
+                    let marker = self.in_flight.push(record);
+                    replies.extend(self.advance(&marker));
+                }
+            }
+            rest = &rest[end..];
+        }
+        replies.extend(self.advance(rest));
         self.revision += 1;
         self.bytes_since_sweep = self.bytes_since_sweep.saturating_add(bytes.len());
         if self.bytes_since_sweep >= SWEEP_INTERVAL_BYTES {
             self.bytes_since_sweep = 0;
             self.sweep_zerowidth();
         }
+        replies
+    }
+
+    /// Feed `bytes` to the parser and drain the allowed replies they generated.
+    fn advance(&mut self, bytes: &[u8]) -> Vec<String> {
+        let mut observed = ObservedTerm {
+            term: &mut self.term,
+            alt_title: &mut self.alt_title,
+            clipboard: &mut self.clipboard,
+            program_status: &mut self.program_status,
+            in_flight: &mut self.in_flight,
+        };
+        self.parser.advance(&mut observed, bytes);
         self.drain_allowed()
+    }
+
+    /// The alt session on screen: the current alt-screen epoch, or `None` on
+    /// the primary screen. A status is current only against the stamp it was
+    /// set with.
+    fn alt_stamp(&self) -> Option<u64> {
+        self.alternate_screen().then_some(self.alt_title.epoch)
     }
 
     /// Stop synchronized buffering, record the advance, and drain allowed replies.
@@ -299,6 +353,8 @@ impl Emulator {
             term: &mut self.term,
             alt_title: &mut self.alt_title,
             clipboard: &mut self.clipboard,
+            program_status: &mut self.program_status,
+            in_flight: &mut self.in_flight,
         };
         self.parser.stop_sync(&mut observed);
         self.revision += 1;
@@ -506,6 +562,13 @@ impl ScreenFacts for Emulator {
     fn alt_leave_floor(&self) -> Option<&str> {
         self.alt_title.leave_floor.as_deref()
     }
+
+    /// Return the status only while it is current: not cleared, not reset
+    /// by RIS, and, when set on the alternate screen, still within that alt
+    /// session.
+    fn program_status(&self) -> Option<&ProgramStatus> {
+        self.program_status.current(self.alt_stamp())
+    }
 }
 
 /// The last non-blank live row, with trailing padding removed. This free
@@ -592,6 +655,12 @@ const TITLE_STACK_SHADOW_MAX: usize = 4096;
 /// alternate-screen state. Capture `clipboard_store` in this wrapper instead
 /// of delegating it.
 ///
+/// OSC 7501 never reaches a `Handler` method; `Emulator::process` scans for it
+/// beside the parser and feeds vte an OSC 52 marker after each record. The
+/// marker arrives in `clipboard_store`, which applies the record at its byte
+/// position, inside a replayed `?2026` frame too. RIS resets the program
+/// status here as well.
+///
 /// # Synchronized updates
 ///
 /// Synchronized-update frames are buffered by the parser and applied through the
@@ -602,6 +671,8 @@ struct ObservedTerm<'a> {
     term: &'a mut Term<ProbeSink>,
     alt_title: &'a mut AltTitleState,
     clipboard: &'a mut ClipboardStores,
+    program_status: &'a mut StatusSlot,
+    in_flight: &'a mut InFlight,
 }
 
 impl ObservedTerm<'_> {
@@ -667,10 +738,10 @@ macro_rules! delegate {
 
 /// Handler delegation. Five methods also update observed state: `set_private_mode`,
 /// `unset_private_mode`, and `reset_state` observe the alt bit (RIS exits the alt
-/// screen too); `set_title` observes title ownership; discard a staged title in
-/// `input`. `push_title`/`pop_title` maintain the shadow stack because the backend's
-/// pop restores through its own internal `set_title`, which never re-enters this
-/// wrapper.
+/// screen too, and also resets the program status); `set_title` observes title
+/// ownership; discard a staged title in `input`. `push_title`/`pop_title` maintain
+/// the shadow stack because the backend's pop restores through its own internal
+/// `set_title`, which never re-enters this wrapper.
 impl Handler for ObservedTerm<'_> {
     fn set_title(&mut self, a0: Option<String>) {
         self.term.set_title(a0.clone());
@@ -731,6 +802,9 @@ impl Handler for ObservedTerm<'_> {
         self.alt_title.title_stack.clear();
         self.alt_title.staged_title = None;
         self.alt_title.primary_title = None;
+        // RIS also ends whatever program set the status, and restarts the
+        // `id=` rule for the next one.
+        self.program_status.reset();
     }
     delegate! {
         reverse_index();
@@ -760,8 +834,21 @@ impl Handler for ObservedTerm<'_> {
         dynamic_color_sequence(a0: String, a1: usize, a2: &str);
         reset_color(a0: usize);
     }
-    /// Capture supported OSC 52 stores while preserving their selector.
+    /// Capture supported OSC 52 stores while preserving their selector. The
+    /// [`MARKER_SELECTOR`] selector is an OSC 7501 record's marker: apply the
+    /// record now, stamped with the screen vte has reached.
     fn clipboard_store(&mut self, a0: u8, a1: &[u8]) {
+        if a0 == MARKER_SELECTOR {
+            if let Some(record) = self.in_flight.take(a1) {
+                let stamp = self
+                    .term
+                    .mode()
+                    .contains(TermMode::ALT_SCREEN)
+                    .then_some(self.alt_title.epoch);
+                self.program_status.apply(record, stamp);
+            }
+            return;
+        }
         // Ignore unsupported selectors; the dispatcher maps an empty one to `c`.
         let Some(selector) = ClipboardKind::from_selector(&[a0]) else {
             return;
@@ -828,6 +915,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::terminal::program_status::{Kind, State};
 
     /// Accept only advertised response shapes; reject other backend responses,
     /// malformed variants, and unknown strings.
@@ -1735,5 +1823,338 @@ mod tests {
     fn live_floor_of_a_blank_screen_is_empty() {
         let emu = Emulator::new(4, 10, 0);
         assert_eq!(emu.live_floor(), "");
+    }
+
+    const QUERY_BEL: &str = "\x1b]7501;?\x07";
+    const QUERY_ST: &str = "\x1b]7501;?\x1b\\";
+    const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+    const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
+    const CLEAR: &[u8] = b"\x1b]7501;state=clear\x07";
+    const TRUST: &[u8] =
+        b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\";
+    const TRUST_CLEAR: &[u8] = b"\x1b]7501;state=clear:id=startup/trust\x1b\\";
+
+    fn status(emu: &Emulator) -> Option<State> {
+        emu.program_status().map(|s| s.state)
+    }
+
+    /// claude's requirement: a 7501 query and a DA1 in one chunk are answered
+    /// in byte order, in both orders.
+    #[test]
+    fn osc7501_answer_keeps_byte_order_with_da1() {
+        let mut emu = Emulator::new(4, 20, 0);
+        assert_eq!(
+            emu.process(b"\x1b]7501;?\x07\x1b[c"),
+            vec![QUERY_BEL.to_string(), "\x1b[?6c".to_string()]
+        );
+        assert_eq!(
+            emu.process(b"\x1b[c\x1b]7501;?\x07"),
+            vec!["\x1b[?6c".to_string(), QUERY_BEL.to_string()]
+        );
+    }
+
+    /// omp's launch write: two ST queries and its first record in one chunk.
+    /// Each query is answered, in order, with ST.
+    #[test]
+    fn osc7501_two_queries_in_one_chunk_are_each_answered() {
+        let mut emu = Emulator::new(4, 20, 0);
+        let replies =
+            emu.process(b"\x1b]7501;?\x1b\\\x1b]7501;?\x1b\\\x1b]7501;state=idle:app=omp\x1b\\");
+        assert_eq!(replies, vec![QUERY_ST.to_string(), QUERY_ST.to_string()]);
+        assert_eq!(status(&emu), Some(State::Idle));
+    }
+
+    /// A query split across reads is answered on the read that completes it,
+    /// with the query's own terminator.
+    #[test]
+    fn osc7501_split_query_is_answered_on_completion() {
+        let mut emu = Emulator::new(4, 20, 0);
+        assert!(emu.process(b"\x1b]75").is_empty());
+        assert_eq!(emu.process(b"01;?\x07ok"), vec![QUERY_BEL.to_string()]);
+        // Split between the ESC and the backslash of ST.
+        assert!(emu.process(b"\x1b]7501;?\x1b").is_empty());
+        assert_eq!(emu.process(b"\\"), vec![QUERY_ST.to_string()]);
+    }
+
+    /// The answer leaves on arrival even inside an open `?2026` frame; vte
+    /// answers the buffered DA1 only when the frame lands, which keeps the
+    /// order.
+    #[test]
+    fn osc7501_query_inside_a_sync_frame_is_answered_on_arrival() {
+        let mut emu = Emulator::new(4, 20, 0);
+        assert_eq!(
+            emu.process(b"\x1b[?2026h\x1b]7501;?\x07\x1b[c"),
+            vec![QUERY_BEL.to_string()]
+        );
+        assert_eq!(emu.finish_output(), vec!["\x1b[?6c".to_string()]);
+    }
+
+    /// A record carries its state and sanitized `msg` through `process`.
+    #[test]
+    fn osc7501_record_sets_the_status() {
+        let mut emu = Emulator::new(4, 20, 0);
+        assert_eq!(emu.program_status(), None);
+        let record = format!(
+            "\x1b]7501;state=blocked:kind=question:app=omp:msg={}\x1b\\",
+            B64.encode("Pick \u{202E} a  color")
+        );
+        assert!(emu.process(record.as_bytes()).is_empty());
+        assert_eq!(
+            emu.program_status(),
+            Some(&ProgramStatus {
+                state: State::Blocked(Some(Kind::Question)),
+                msg: Some("Pick a color".to_string()),
+            })
+        );
+        emu.process(WORKING);
+        assert_eq!(
+            emu.program_status(),
+            Some(&ProgramStatus {
+                state: State::Working,
+                msg: None,
+            }),
+            "a later record replaces the whole status"
+        );
+    }
+
+    /// An id-less `clear` removes the status.
+    #[test]
+    fn osc7501_clear_removes_the_status() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(WORKING);
+        assert_eq!(status(&emu), Some(State::Working));
+        emu.process(CLEAR);
+        assert_eq!(status(&emu), None);
+    }
+
+    /// RIS removes the status, in byte order with records in the same chunk.
+    #[test]
+    fn osc7501_ris_removes_the_status() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(WORKING);
+        emu.process(b"\x1bc");
+        assert_eq!(status(&emu), None);
+
+        emu.process(&[WORKING, b"\x1bc"].concat());
+        assert_eq!(status(&emu), None, "RIS after the record");
+        emu.process(&[b"\x1bc", IDLE].concat());
+        assert_eq!(status(&emu), Some(State::Idle), "RIS before the record");
+    }
+
+    /// A status set on the alternate screen ends with that alt session: on
+    /// exit, and on a new entry.
+    #[test]
+    fn osc7501_alt_status_expires_with_its_alt_session() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&[b"\x1b[?1049h", WORKING].concat());
+        assert_eq!(status(&emu), Some(State::Working), "stamped after entry");
+        emu.process(b"\x1b[?1049l");
+        assert_eq!(status(&emu), None, "exit ends it");
+
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(b"\x1b[?1049h");
+        emu.process(WORKING);
+        emu.process(b"\x1b[?1049l\x1b[?1049h");
+        assert!(emu.alternate_screen());
+        assert_eq!(status(&emu), None, "a new alt session does not inherit it");
+    }
+
+    /// A status set on the primary screen survives alt entry and exit.
+    #[test]
+    fn osc7501_primary_status_survives_alt_entry() {
+        let mut emu = Emulator::new(4, 20, 0);
+        // Same chunk: the record precedes the entry, so it is a primary one.
+        emu.process(&[WORKING, b"\x1b[?1049h"].concat());
+        assert_eq!(status(&emu), Some(State::Working));
+        emu.process(b"\x1b[?1049l\x1b[?1049h");
+        assert_eq!(status(&emu), Some(State::Working));
+        emu.process(b"\x1b[?1049l");
+        assert_eq!(status(&emu), Some(State::Working));
+    }
+
+    /// Resize, scrolling, and a sync-frame landing leave the status alone.
+    #[test]
+    fn osc7501_status_survives_resize_scroll_and_sync_landing() {
+        let mut emu = Emulator::new(4, 20, 100);
+        emu.process(b"\x1b[?1049h");
+        emu.process(IDLE);
+        emu.resize(10, 40);
+        assert_eq!(status(&emu), Some(State::Idle));
+        emu.process(b"\x1b[?1049l");
+        emu.process(WORKING);
+        for _ in 0..10 {
+            emu.process(b"line\r\n");
+        }
+        emu.scroll(ScrollAction::Top);
+        emu.resize(4, 20);
+        assert_eq!(status(&emu), Some(State::Working));
+        emu.process(b"\x1b[?2026hframe");
+        emu.finish_output();
+        assert_eq!(status(&emu), Some(State::Working));
+    }
+
+    /// codex's startup trust dialog, which exists only as an id-scoped
+    /// record: it stands in for the main status until its `clear:id`.
+    #[test]
+    fn osc7501_startup_dialog_stands_in_until_cleared() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(TRUST);
+        assert_eq!(status(&emu), Some(State::Blocked(Some(Kind::Permission))));
+        emu.process(TRUST_CLEAR);
+        assert_eq!(status(&emu), None);
+    }
+
+    /// The first id-less record replaces a held stand-in, and id-scoped
+    /// records are ignored from then on.
+    #[test]
+    fn osc7501_first_main_record_ends_the_standins() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(TRUST);
+        emu.process(b"\x1b]7501;state=idle:app=codex\x1b\\");
+        assert_eq!(status(&emu), Some(State::Idle));
+        emu.process(TRUST);
+        assert_eq!(status(&emu), Some(State::Idle), "id-scoped blocked ignored");
+        emu.process(TRUST_CLEAR);
+        assert_eq!(status(&emu), Some(State::Idle));
+    }
+
+    /// claude's children: id-scoped records after the main `idle` change
+    /// nothing, and id-scoped records other than `blocked`/`clear` never do.
+    #[test]
+    fn osc7501_children_after_the_main_record_are_ignored() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(b"\x1b]7501;state=working:id=early\x07");
+        assert_eq!(status(&emu), None, "an id-scoped working never stands in");
+        emu.process(IDLE);
+        let title = B64.encode("Run two sequential sleeps");
+        let child = format!(
+            "\x1b]7501;state=working:app=claude-code:id=a2609173522d49067:title={title}\x07"
+        );
+        emu.process(child.as_bytes());
+        assert_eq!(status(&emu), Some(State::Idle));
+        emu.process(b"\x1b]7501;state=blocked:kind=permission:id=a2609173522d49067\x07");
+        assert_eq!(status(&emu), Some(State::Idle));
+        emu.process(b"\x1b]7501;state=clear:id=a2609173522d49067\x07");
+        assert_eq!(
+            status(&emu),
+            Some(State::Idle),
+            "a child clear keeps the main"
+        );
+    }
+
+    /// An id-less `clear` and RIS restart the `id=` rule: a second agent in
+    /// the same PTY gets its startup dialogs too.
+    #[test]
+    fn osc7501_clear_and_ris_restart_the_id_rule() {
+        for reset in [CLEAR, b"\x1bc"] {
+            let mut emu = Emulator::new(4, 20, 0);
+            emu.process(IDLE);
+            emu.process(TRUST);
+            assert_eq!(status(&emu), Some(State::Idle), "premise: rule engaged");
+            emu.process(reset);
+            emu.process(TRUST);
+            assert_eq!(
+                status(&emu),
+                Some(State::Blocked(Some(Kind::Permission))),
+                "{}",
+                String::from_utf8_lossy(reset)
+            );
+        }
+    }
+
+    /// A stand-in set on the alternate screen expires with its alt session,
+    /// like any other alt-stamped status.
+    #[test]
+    fn osc7501_alt_standin_expires_with_its_alt_session() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&[b"\x1b[?1049h", TRUST].concat());
+        assert_eq!(status(&emu), Some(State::Blocked(Some(Kind::Permission))));
+        emu.process(b"\x1b[?1049l");
+        assert_eq!(status(&emu), None);
+    }
+
+    /// Records inside an open `?2026` frame apply at their byte position once
+    /// the frame lands, after the RIS and alternate-screen switches before
+    /// them and before the ones after them.
+    #[test]
+    fn osc7501_records_in_a_sync_frame_keep_their_byte_position() {
+        let frame = |body: &[u8]| [b"\x1b[?2026h", body, b"\x1b[?2026l"].concat();
+
+        // RIS then a record: the late RIS must not erase the record.
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&frame(&[b"\x1bc", WORKING].concat()));
+        assert_eq!(status(&emu), Some(State::Working), "RIS, then working");
+
+        // A record then RIS: the RIS clears it.
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&frame(&[WORKING, b"\x1bc"].concat()));
+        assert_eq!(status(&emu), None, "working, then RIS");
+
+        // Enter alt then a record: an alt status, gone at teardown.
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&frame(&[b"\x1b[?1049h", WORKING].concat()));
+        assert_eq!(
+            status(&emu),
+            Some(State::Working),
+            "alt entry, then working"
+        );
+        emu.process(b"\x1b[?1049l");
+        assert_eq!(status(&emu), None, "teardown ends the alt status");
+
+        // Leave alt then a record: a primary status, current at once.
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(b"\x1b[?1049h");
+        emu.process(&frame(&[b"\x1b[?1049l", WORKING].concat()));
+        assert_eq!(status(&emu), Some(State::Working), "alt exit, then working");
+
+        // A record then leave alt: stamped with the alt session it ends with.
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(b"\x1b[?1049h");
+        emu.process(&frame(&[WORKING, b"\x1b[?1049l"].concat()));
+        assert_eq!(status(&emu), None, "working, then alt exit");
+    }
+
+    /// While a frame is open, a record waits for vte; it takes effect when the
+    /// frame lands, by its end sequence or by `finish_output`.
+    #[test]
+    fn osc7501_record_in_an_open_frame_waits_for_the_landing() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&[b"\x1b[?2026h" as &[u8], WORKING].concat());
+        assert_eq!(status(&emu), None, "held with the frame");
+        emu.finish_output();
+        assert_eq!(status(&emu), Some(State::Working));
+    }
+
+    /// A child's own `ESC]52;f;…` applies nothing and leaves a genuine
+    /// in-flight record intact; real clipboard stores still work.
+    #[test]
+    fn osc7501_forged_marker_is_ignored() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(b"\x1b]52;f;0\x07\x1b]52;f;99\x07");
+        assert_eq!(status(&emu), None);
+        emu.process(
+            &[
+                b"\x1b[?2026h" as &[u8],
+                WORKING,
+                b"\x1b]52;f;7\x07\x1b[?2026l",
+            ]
+            .concat(),
+        );
+        assert_eq!(status(&emu), Some(State::Working));
+        emu.process(b"\x1b]52;c;aGk=\x07");
+        assert_eq!(emu.drain_clipboard().stores.len(), 1);
+    }
+
+    /// An alt session that ended without `clear` leaves an expired main
+    /// status; it must not hide the next agent's startup dialog.
+    #[test]
+    fn osc7501_expired_main_does_not_hide_startup_dialogs() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(&[b"\x1b[?1049h" as &[u8], IDLE, b"\x1b[?1049l"].concat());
+        assert_eq!(status(&emu), None, "premise: the main status expired");
+        emu.process(&[b"\x1b[?1049h" as &[u8], TRUST].concat());
+        assert_eq!(status(&emu), Some(State::Blocked(Some(Kind::Permission))));
+        emu.process(b"\x1b]7501;state=idle:app=codex\x1b\\");
+        assert_eq!(status(&emu), Some(State::Idle), "the new main replaces it");
     }
 }

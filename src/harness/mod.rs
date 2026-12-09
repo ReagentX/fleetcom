@@ -11,8 +11,7 @@
 //!
 //! Use each ID from `parse_capture` or `live_session_id` as one argv element and as the
 //! `resume` field in a session file. Return only IDs accepted by [`is_uuid`]; return `None`
-//! for free text, paths, and malformed IDs. Use summary adapters and `live_blocked_status`
-//! only for display.
+//! for free text, paths, and malformed IDs. Use summary adapters only for display.
 
 pub mod assets;
 mod claude;
@@ -91,19 +90,6 @@ pub trait Harness: Sync {
         _spawned: SystemTime,
         _home: Option<&Path>,
     ) -> Option<String> {
-        None
-    }
-
-    /// Read a matching registry record's blocked-on-user status as preview
-    /// text and a matcher ID. Return `None` for every non-blocked state and for
-    /// tools without a live status registry.
-    fn live_blocked_status(
-        &self,
-        _pid: u32,
-        _cwd: &Path,
-        _spawned: SystemTime,
-        _home: Option<&Path>,
-    ) -> Option<(String, &'static str)> {
         None
     }
 }

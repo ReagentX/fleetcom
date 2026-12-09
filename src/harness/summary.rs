@@ -31,28 +31,33 @@
 //! During normalization, omit spinner glyphs, elapsed counters, throughput data,
 //! and key hints; preserve the CLI's status text. Synthesize `awaiting approval`
 //! only for approval menus (Claude's dialog and Codex's modal), omp's `!` title
-//! (its only blocked signal), and grok's blocked titles (`⚠ Action required`,
+//! (its only on-screen blocked signal), and grok's blocked titles (`⚠ Action required`,
 //! `Running Plan: Exit`, `Waiting for answers: …`). For grok's blocked states, normalize
 //! the announced title; no structural match exists for them. See `tests/corpus`
 //! for supported screen structures.
 
 use crate::preview::SummaryAdapter;
 
-/// Preview text shared by approval-menu matchers and Claude's registry
-/// permission prompt.
+/// Preview text shared by approval-menu matchers and an OSC 7501
+/// `blocked kind=permission` record without a `msg`.
 pub const AWAITING_APPROVAL: &str = "awaiting approval";
 
-/// Classify each emitted anchor rule ID as working or idle. Return `None` for IDs no
-/// adapter emits. List every emitted ID so the corpus test covers each classification.
+/// Classify each emitted anchor rule ID as working or idle. Return `None` for
+/// unknown IDs. Include every ID from the adapters and the OSC 7501 tier
+/// (`crate::preview`) to check every classification in the corpus test.
 pub fn rule_reports_working(rule: &str) -> Option<bool> {
     match rule {
-        "claude:spinner" | "codex:working" | "grok:spinner" => Some(true),
+        "claude:spinner" | "codex:working" | "grok:spinner" | "osc7501:working" => Some(true),
         "claude:approval-menu"
         | "claude:waiting"
         | "codex:approval-menu"
         | "codex:ran"
         | "codex:worked"
-        | "grok:worked" => Some(false),
+        | "grok:worked"
+        | "osc7501:blocked"
+        | "osc7501:done"
+        | "osc7501:idle"
+        | "osc7501:error" => Some(false),
         _ => None,
     }
 }

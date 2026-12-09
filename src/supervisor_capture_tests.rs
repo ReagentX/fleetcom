@@ -2135,7 +2135,7 @@ fn managed_codex_reports_the_capture_notice_and_leads_a_rerun_with_resume() {
     assert_eq!(s.tasks[0].resume_id.as_deref(), Some(CAP_ID));
 }
 
-// --- live registry blocked status --------------------------------------
+// --- OSC 7501 program status ---------------------------------------
 
 /// Tick until the sole task's preview satisfies `pred` or the budget expires,
 /// then return the last preview.
@@ -2152,90 +2152,45 @@ fn tick_until_preview(
     last.expect("a Tasks snapshot must carry the task's preview")
 }
 
-/// A matching `waiting` record reaches the dashboard; non-waiting and post-exit
-/// records do not.
+/// Display a child's blocked report as an anchor preview, then exclude it
+/// when freezing the preview after child exit.
 #[test]
-fn registry_waiting_status_reaches_the_dashboard_preview() {
-    let dir = scratch("registry_blocked");
-    let (bin, runtime) = (dir.join("bin"), dir.join("run"));
-    let (claude_home, done) = (dir.join("claude_home"), dir.join("done"));
+fn program_status_reaches_the_dashboard_preview() {
+    let dir = scratch("program_status");
+    let (bin, runtime, done) = (dir.join("bin"), dir.join("run"), dir.join("done"));
     install_script(
         &bin,
         "claude",
         &format!(
-            "until [ -e '{d}' ]; do sleep 0.05; done",
+            "printf '\\033]7501;state=blocked:kind=permission:app=claude-code\\007'\n\
+             until [ -e '{d}' ]; do sleep 0.05; done",
             d = done.display()
         ),
     );
-    let mut s = sup_ctx(agent_ctx_plus(
-        &bin,
-        &runtime,
-        dir.to_path_buf(),
-        &[("CLAUDE_CONFIG_DIR", &claude_home)],
-    ));
+    let mut s = sup_ctx(agent_ctx(&bin, &runtime, dir.to_path_buf()));
     s.spawn_agent("claude", &dir, None);
-    // Key the record to the task's leader PID.
-    let pid = s.tasks[0]
-        .process
-        .as_ref()
-        .unwrap()
-        .pid()
-        .expect("a live task has a pid");
 
-    // A non-waiting status must not anchor the preview.
-    install_status_record(&claude_home, pid, &dir, r#""status":"idle""#);
-    let p = tick_until_preview(&mut s, Duration::from_millis(750), |p| {
-        p.source == PreviewSource::Anchor
-    });
-    assert_ne!(
-        p.source,
-        PreviewSource::Anchor,
-        "a non-waiting record must not anchor the preview: {p:?}"
-    );
-
-    // A waiting status becomes an Anchor preview.
-    install_status_record(
-        &claude_home,
-        pid,
-        &dir,
-        r#""status":"waiting","waitingFor":"permission prompt""#,
-    );
     let p = tick_until_preview(&mut s, Duration::from_secs(5), |p| {
         p.source == PreviewSource::Anchor
     });
     assert_eq!(
-        (p.text.as_str(), p.source, p.rule),
+        (p.text.as_str(), p.source, p.rule, p.working),
         (
             "awaiting approval",
             PreviewSource::Anchor,
-            Some("claude:registry-approval")
+            Some("osc7501:blocked"),
+            false
         ),
-        "a waiting record must reach the dashboard as the anchor tier"
+        "a blocked record must reach the dashboard as the anchor tier"
     );
 
-    // After exit, a changed record must neither retain nor replace the cached
-    // blocked preview.
+    // Exclude the retained emulator status from the frozen preview after exit.
     std::fs::write(&done, b"").unwrap();
     let id = s.tasks[0].id;
     wait_exited(&mut s, id);
-    install_status_record(
-        &claude_home,
-        pid,
-        &dir,
-        r#""status":"waiting","waitingFor":"dialog open""#,
-    );
-    let p = tick_until_preview(&mut s, Duration::from_secs(5), |p| {
-        p.text != "awaiting approval"
-    });
+    let p = tick_until_preview(&mut s, Duration::from_secs(5), |p| p.frozen);
     assert!(
-        p.text != "awaiting approval" && p.text != "dialog open",
-        "an exited leader must not render as blocked: {p:?}"
-    );
-    assert!(
-        claude_home
-            .join("sessions")
-            .join(format!("{pid}.json"))
-            .is_file(),
-        "the surviving record is the whole point of the case"
+        p.frozen && p.rule.is_none() && p.text != "awaiting approval",
+        "an exited task must not render as blocked: {p:?}"
     );
 }

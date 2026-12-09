@@ -67,7 +67,7 @@ The first line of the capture file is the parent Claude process's PID; the rest 
 
 Claude session records are also available at `<claude-home>/sessions/<pid>.json`, one per session. The direct path for the task leader's PID is read.
 
-A record is accepted only when its `kind` is `interactive` and its `pid`, `cwd`, and `startedAt` match the task. The PID must match the filename, the working directories must be identical or resolve to the same path, and the process start must fall within 30 seconds of the task spawn. Missing, malformed, or mismatched records are ignored. A matching record's `waiting` status is mapped to the top tier of the [preview cascade](commands.md#peek); the preview is unchanged for other statuses. For literal `claude` tasks, blocked status is determined from the screen alone, without this registry tier.
+Accept a record only with `kind` set to `interactive` and `pid`, `cwd`, and `startedAt` corresponding to the task: require the filename's PID, an identical working directory or one resolving to the same path, and a process start within 30 seconds of the task spawn. Ignore missing, malformed, or mismatched records. Read only the session ID from an accepted record; ignore `status` and `waitingFor`. For blocked status, use Claude's OSC 7501 reports for managed and literal tasks alike (see the [preview cascade](commands.md#peek)).
 
 Validate hook captures and look up registry records using the task leader's PID. With direct execution in a managed launch, this is the Claude process. Reject other PID stamps and try the next source, so you can still follow a conversation selected after launch, including through `/clear`, through its registry record.
 
@@ -183,7 +183,6 @@ Implement `Harness` in [`src/harness/mod.rs`](../src/harness/mod.rs) for each to
 - `overlay`: return argv elements to append after conversation selection, environment entries, and any launch notice. Pass the elements directly to the binary and report the notice through the supervisor after a successful spawn.
 - `parse_capture`: read an ID from the capture file's contents. The task leader's PID is supplied; when other processes can reach the capture channel, use it to refuse a payload the task's own process did not write.
 - `live_session_id`: read the ID published on disk for a live session. Return `None` by default when no registry is available.
-- `live_blocked_status`: read that registry for blocked-on-user status. Return preview text, never an ID; return `None` by default.
 - `resolve_home`: resolve configuration needed by instrumentation, capture parsing, or the live registry. Return `None` by default.
 
 The launch environment is passed to `resolve_home` by the supervisor. For Claude and Codex, the explicit override is read first, then `$HOME` plus the tool's dot directory. With neither supplied, the supervisor's platform home is used. The resolved path is stored with the task and used for Claude registry reads and Codex rollout lookups after reconnect, preserving the launch-time home. For Grok and omp, no home resolution is required; the environment is passed to the child unchanged.

@@ -327,7 +327,8 @@ pub enum PreviewSource {
     /// title; on the primary screen, require a retained title normalized by the summary
     /// adapter.
     Title,
-    /// The cascade's top tier: a normalized screen or registry status.
+    /// The cascade's top tier: an OSC 7501 program status or a normalized screen
+    /// status.
     Anchor,
 }
 
@@ -364,8 +365,9 @@ pub struct Preview {
     pub rule: Option<&'static str>,
     /// Whether the preview froze at output-complete and can no longer change.
     pub frozen: bool,
-    /// Use `true` for an active-turn spinner rule or title frame. Set to `false` for
-    /// blocked registry statuses, floors, markers, verbatim titles, and frozen previews.
+    /// Use `true` for a reported `working` status, an active-turn spinner rule, or a
+    /// title frame. Set to `false` for every other reported status, floors, markers,
+    /// verbatim titles, and frozen previews.
     pub working: bool,
 }
 

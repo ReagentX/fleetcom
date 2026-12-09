@@ -35,11 +35,6 @@ use crate::{
 /// input when a child stops reading.
 const MAX_PENDING_WRITE: usize = 16 * 1024 * 1024;
 
-/// Minimum interval between on-disk blocked-status probes for one task. Preview
-/// resolution runs every 8–200 ms; this caps each task at four registry probes
-/// per second.
-const BLOCKED_PROBE_INTERVAL: Duration = Duration::from_millis(250);
-
 /// A whole-message refusal from the bounded writer queue.
 #[derive(Debug)]
 pub struct WriteRefused {
@@ -76,10 +71,9 @@ pub struct Task {
     pub group: Option<String>,
     /// Custom display name; `None` means unnamed.
     pub name: Option<String>,
-    /// Harness for a managed task's session ID and blocked-status reads. Build the
-    /// argv through this harness on launch and rerun, with no intervening shell.
-    /// `None` for literal tasks: never read a harness channel for those tasks or
-    /// edit their command text.
+    /// Harness for a managed task's session-ID reads. Build argv through this
+    /// harness on launch and rerun, with no intervening shell. For literal tasks,
+    /// use `None`: never read a harness channel or edit their command text.
     pub harness: Option<&'static dyn crate::harness::Harness>,
     /// Display-only summary adapter selected from the command's first word,
     /// for literal and managed tasks alike.
@@ -130,10 +124,6 @@ pub struct Process {
     /// Dashboard-preview resolution state for this run. Reset on rerun by
     /// replacing the whole `Process`.
     preview: PreviewState,
-    /// Cached blocked-on-user status from the harness registry.
-    blocked: Option<(String, &'static str)>,
-    /// Last registry probe time; `None` before the first probe.
-    blocked_probed: Option<Instant>,
     /// Wall-clock spawn time used to validate the Claude PID registry record.
     pub spawned_at: SystemTime,
     exit_code: Option<i32>,
@@ -307,7 +297,6 @@ impl Task {
     /// `now` for every task in a snapshot. For a stopped task, return an empty,
     /// frozen floor preview: there is no grid to inspect.
     pub fn resolve_preview(&mut self, now: Instant) -> Preview {
-        self.refresh_blocked(now);
         let Some(p) = &mut self.process else {
             return Preview {
                 frozen: true,
@@ -315,30 +304,7 @@ impl Task {
             };
         };
         let emu = p.parser.lock();
-        let blocked = p.blocked.as_ref().map(|(text, rule)| (&**text, *rule));
-        p.preview
-            .resolve(now, &*emu, self.summary_adapter, blocked)
-            .clone()
-    }
-
-    /// Refresh the harness's blocked-on-user status at most once per
-    /// [`BLOCKED_PROBE_INTERVAL`]. Skip the probe without a harness or PID;
-    /// clear the cached status for finished tasks.
-    fn refresh_blocked(&mut self, now: Instant) {
-        let Some(p) = &mut self.process else {
-            return;
-        };
-        let (Some(h), Some(pid), None) = (self.harness, p.pid, p.finished) else {
-            p.blocked = None;
-            return;
-        };
-        if p.blocked_probed
-            .is_some_and(|t| now.duration_since(t) < BLOCKED_PROBE_INTERVAL)
-        {
-            return;
-        }
-        p.blocked_probed = Some(now);
-        p.blocked = h.live_blocked_status(pid, &self.cwd, p.spawned_at, p.harness_home.as_deref());
+        p.preview.resolve(now, &*emu, self.summary_adapter).clone()
     }
 
     /// Freeze the preview once output is complete. Apply any open `?2026` frame
@@ -489,8 +455,6 @@ impl Process {
             harness_home: None,
             capture_file: None,
             preview: PreviewState::new(),
-            blocked: None,
-            blocked_probed: None,
             spawned_at: SystemTime::now(),
             exit_code: None,
             started: Instant::now(),

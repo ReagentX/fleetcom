@@ -5,8 +5,9 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    harness::summary::rule_reports_working,
+    harness::summary::{AWAITING_APPROVAL, rule_reports_working},
     protocol::{Preview, PreviewSource},
+    terminal::program_status::{Kind, ProgramStatus, State},
 };
 
 // Holds use elapsed time because tick intervals range from the 8 ms frame
@@ -24,10 +25,9 @@ pub const MARKER: &str = "full-screen";
 
 /// Read-only emulator state consumed by one preview-resolution step.
 pub trait ScreenFacts {
-    /// Change counter for every other fact this trait exposes: it advances
-    /// whenever any of them can change (each `process` call, each
-    /// sync-frame landing, `resize`). The resolution key relies on this: an
-    /// unchanged revision means an unchanged screen.
+    /// Change counter for all screen and status facts. Increment on each
+    /// `process` call, sync-frame landing, and `resize`. Reuse the cached
+    /// preview candidate while the revision is unchanged.
     fn revision(&self) -> u64;
     fn alternate_screen(&self) -> bool;
     fn title(&self) -> Option<&str>;
@@ -41,6 +41,10 @@ pub trait ScreenFacts {
     /// The floor snapshotted at the most recent alt-screen exit: what the
     /// 1049l restore left visible; `None` before the first exit.
     fn alt_leave_floor(&self) -> Option<&str>;
+    /// The status the program reported over OSC 7501; `None` when none was
+    /// sent, or when it was cleared, reset by RIS, or set on the alternate
+    /// screen by an alt session that has since ended.
+    fn program_status(&self) -> Option<&ProgramStatus>;
 }
 
 /// Display-only status and model-label extraction for one agent CLI.
@@ -69,7 +73,7 @@ pub trait SummaryAdapter: Sync {
 
 /// Resolve the instantaneous candidate in descending priority:
 ///
-/// 1. harness registry: the caller-provided blocked status
+/// 1. program status: the state the program reported over OSC 7501
 /// 2. summary adapter: the normalized live status when the CLI's working
 ///    structure is present
 /// 3. alternate screen: the title while its epoch is current, else the marker
@@ -77,32 +81,80 @@ pub trait SummaryAdapter: Sync {
 ///    adapter recognizes and normalizes it
 /// 5. primary screen: the live floor
 ///
-/// Classify tiers 1 and 2 as Anchor. Prefix either status with the adapter's model
-/// label when available.
-fn cascade(
-    screen: &impl ScreenFacts,
-    adapter: Option<&dyn SummaryAdapter>,
-    blocked: Option<(&str, &'static str)>,
-) -> Preview {
-    if adapter.is_some() || blocked.is_some() {
+/// Classify tiers 1 and 2 as Anchor. Use reported status for activity;
+/// without a message, use the preview text resolved from tiers 2–5.
+fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
+    let Some(status) = screen.program_status() else {
+        return screen_cascade(screen, adapter);
+    };
+    let (own, rule) = status_text(status);
+    let text = match own {
+        Some(text) => labeled(
+            adapter.and_then(|a| a.model_label(&screen.live_rows())),
+            text,
+        ),
+        // Keep the model label already included at the qualifying lower tier.
+        None => screen_cascade(screen, adapter).text,
+    };
+    Preview {
+        text,
+        source: PreviewSource::Anchor,
+        rule: Some(rule),
+        frozen: false,
+        working: status.state == State::Working,
+    }
+}
+
+/// Return the reported preview text and rule ID, or `None` for text when
+/// falling back to the screen. Always use screen text for `idle`, even with
+/// `msg`. Treat `done` as idle with optional message text: agents report it
+/// for different durations (until a keypress, until the next prompt, or only
+/// while unfocused), so do not assign it a separate activity state.
+fn status_text(status: &ProgramStatus) -> (Option<String>, &'static str) {
+    let msg = status.msg.clone();
+    match status.state {
+        State::Working => (msg, "osc7501:working"),
+        State::Blocked(kind) => {
+            let fallback = match kind {
+                Some(Kind::Permission) => AWAITING_APPROVAL,
+                Some(Kind::Question) => "awaiting answer",
+                Some(Kind::Auth) => "awaiting sign-in",
+                None => "awaiting input",
+            };
+            (
+                Some(msg.unwrap_or_else(|| fallback.to_string())),
+                "osc7501:blocked",
+            )
+        }
+        State::Done => (msg, "osc7501:done"),
+        State::Idle => (None, "osc7501:idle"),
+        State::Error => (
+            Some(msg.map_or_else(|| "error".to_string(), |m| format!("error: {m}"))),
+            "osc7501:error",
+        ),
+    }
+}
+
+/// Prefix `text` with the adapter's model label, when there is one.
+fn labeled(label: Option<String>, text: String) -> String {
+    match label {
+        Some(label) => format!("{label} · {text}"),
+        None => text,
+    }
+}
+
+/// Tiers 2–5 of [`cascade`]: the candidate from the screen alone.
+fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
+    if let Some(adapter) = adapter {
         // The screen status and model label share one viewport snapshot.
         let rows = screen.live_rows();
-        // A registry status outranks a screen-derived status.
-        let hit = blocked
-            .map(|(text, rule)| (text.to_string(), rule))
-            .or_else(|| adapter?.live_preview(&rows));
-        if let Some((text, rule)) = hit {
-            let text = match adapter.and_then(|a| a.model_label(&rows)) {
-                Some(label) => format!("{label} · {text}"),
-                None => text,
-            };
+        if let Some((text, rule)) = adapter.live_preview(&rows) {
             return Preview {
-                text,
+                text: labeled(adapter.model_label(&rows), text),
                 source: PreviewSource::Anchor,
                 rule: Some(rule),
                 frozen: false,
-                // Registry statuses mark agents as waiting or blocked. Set `working` to
-                // false when the rule table has no classification.
+                // Keep `working` false for an unclassified rule.
                 working: rule_reports_working(rule).unwrap_or(false),
             };
         }
@@ -154,17 +206,12 @@ fn cascade(
     Preview::floor(screen.live_floor().trim_start().to_string())
 }
 
-/// Screen revision and registry state that invalidate the cached preview
-/// candidate. The revision alone covers the screen: see
-/// [`ScreenFacts::revision`].
-type ResolveKey = (u64, Option<(String, &'static str)>);
-
 /// Per-task preview resolution state. Reset this state when replacing the `Task` on
 /// rerun.
 #[derive(Debug)]
 pub struct PreviewState {
     rendered: Preview,
-    /// Last cascade output, carried while the resolution key is unchanged.
+    /// Last cascade output, cached until the revision changes.
     candidate: Preview,
     /// Start of the demotion hold: the first resolution whose candidate ranked below
     /// the rendered source. Keep this timestamp when a lower-ranked candidate changes
@@ -173,7 +220,10 @@ pub struct PreviewState {
     downgrade_pending_since: Option<Instant>,
     /// Instant of the last rendered title: the min-hold deadline base.
     last_title_render: Option<Instant>,
-    last_key: Option<ResolveKey>,
+    /// Revision at the last candidate resolution. Increment the revision in
+    /// `process` for status records as well as screen changes; use it to
+    /// invalidate the cached candidate. See [`ScreenFacts::revision`].
+    last_revision: Option<u64>,
     /// Whether the rendered preview was committed on the alternate screen.
     /// Finalization combines this with the exit snapshot to detect a restored
     /// primary screen.
@@ -188,7 +238,7 @@ impl PreviewState {
             candidate: empty,
             downgrade_pending_since: None,
             last_title_render: None,
-            last_key: None,
+            last_revision: None,
             rendered_under_alt: false,
         }
     }
@@ -198,28 +248,24 @@ impl PreviewState {
         self.rendered.frozen
     }
 
-    /// Resolve the rendered preview against the current screen. `now` is a parameter,
-    /// never read internally, so tests drive the holds with synthetic instants. The
-    /// candidate is recomputed only when the resolution key changed; commit the carried
-    /// value on hold expiry without a rescan. `adapter` is fixed for the task's
-    /// lifetime; `blocked` changes independently and is part of the resolution key.
+    /// Resolve the rendered preview against the current screen. Use the supplied
+    /// `now` rather than reading the clock, so tests can control hold durations.
+    /// Recompute the candidate only after a revision change; commit the cached
+    /// value on hold expiry without a rescan. Use the same `adapter` throughout
+    /// the task's lifetime.
     pub fn resolve(
         &mut self,
         now: Instant,
         screen: &impl ScreenFacts,
         adapter: Option<&dyn SummaryAdapter>,
-        blocked: Option<(&str, &'static str)>,
     ) -> &Preview {
         if self.rendered.frozen {
             return &self.rendered;
         }
-        let key = (
-            screen.revision(),
-            blocked.map(|(text, rule)| (text.to_string(), rule)),
-        );
-        if self.last_key.as_ref() != Some(&key) {
-            self.candidate = cascade(screen, adapter, blocked);
-            self.last_key = Some(key);
+        let revision = screen.revision();
+        if self.last_revision != Some(revision) {
+            self.candidate = cascade(screen, adapter);
+            self.last_revision = Some(revision);
         }
         self.step(now, screen.alternate_screen());
         &self.rendered
@@ -284,12 +330,12 @@ impl PreviewState {
         self.rendered_under_alt = alt;
     }
 
-    /// Freeze the preview once output is complete: the final screen is
-    /// resolved without hold timers or retained primary titles.
-    /// If an alternate-screen render is followed only by restoration of the
-    /// snapshotted primary floor, the rendered preview is retained. A
-    /// different final floor is resolved normally.
-    /// Repeated calls are no-ops.
+    /// Freeze the preview once output is complete. Resolve the final screen
+    /// without hold timers, retained primary titles, or reported program status:
+    /// after child exit, disregard status such as `working` left by omp on SIGTERM.
+    /// Retain the rendered preview when alternate-screen teardown restores only
+    /// the snapshotted primary floor. Resolve a different final floor normally.
+    /// Do nothing on repeated calls.
     pub fn finalize(&mut self, screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) {
         if self.rendered.frozen {
             return;
@@ -305,12 +351,11 @@ impl PreviewState {
             self.rendered.working = false;
             return;
         }
-        // Finalization excludes registry state because the process has exited.
-        let mut fin = cascade(screen, adapter, None);
+        let mut fin = screen_cascade(screen, adapter);
         if !screen.alternate_screen() && fin.source == PreviewSource::Title {
             // A working or waiting title may still be retained after child exit. Freeze
             // the visible floor instead.
-            fin = cascade(screen, None, None);
+            fin = screen_cascade(screen, None);
         }
         fin.frozen = true;
         // The child has exited, so clear `working`.
@@ -342,6 +387,8 @@ mod tests {
         /// Floor at the last `leave_alt`, mirroring the emulator's
         /// alt-exit snapshot.
         alt_leave_floor: Option<String>,
+        /// OSC 7501 status, mirroring `Emulator::program_status`.
+        program_status: Option<ProgramStatus>,
         floor_calls: Cell<usize>,
     }
 
@@ -354,6 +401,7 @@ mod tests {
                 primary_title: None,
                 floor: floor.into(),
                 alt_leave_floor: None,
+                program_status: None,
                 floor_calls: Cell::new(0),
             }
         }
@@ -403,6 +451,19 @@ mod tests {
             self.primary_title = Some(t.into());
             self.advance();
         }
+
+        fn set_status(&mut self, state: State, msg: Option<&str>) {
+            self.program_status = Some(ProgramStatus {
+                state,
+                msg: msg.map(str::to_string),
+            });
+            self.advance();
+        }
+
+        fn clear_status(&mut self) {
+            self.program_status = None;
+            self.advance();
+        }
     }
 
     impl ScreenFacts for FakeScreen {
@@ -433,6 +494,10 @@ mod tests {
 
         fn alt_leave_floor(&self) -> Option<&str> {
             self.alt_leave_floor.as_deref()
+        }
+
+        fn program_status(&self) -> Option<&ProgramStatus> {
+            self.program_status.as_ref()
         }
     }
 
@@ -491,7 +556,7 @@ mod tests {
         let mut st = PreviewState::new();
         let s = FakeScreen::alt_titled("shell", "app");
         let adapter = StubAdapter::working(Some("model-x"));
-        let p = st.resolve(now, &s, Some(&adapter), None).clone();
+        let p = st.resolve(now, &s, Some(&adapter)).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.rule),
             (
@@ -504,65 +569,252 @@ mod tests {
         // Without a label, render the bare status for the anchor.
         let bare = StubAdapter::working(None);
         let mut st = PreviewState::new();
-        let p = st.resolve(now, &s, Some(&bare), None).clone();
+        let p = st.resolve(now, &s, Some(&bare)).clone();
         assert_eq!(p.text, "Working");
     }
 
-    /// A registry status outranks a screen status and retains the model label.
+    /// Check every status mapping, with and without `msg`, against a floor
+    /// without an adapter, as for a hand-typed agent. Determine `working` from
+    /// reported state alone and check agreement with the rule table.
     #[test]
-    fn a_registry_anchor_outranks_the_adapters_anchor() {
-        let now = Instant::now();
-        let mut st = PreviewState::new();
-        let s = FakeScreen::alt_titled("shell", "app");
-        let adapter = StubAdapter::working(Some("model-x"));
-        let p = st
-            .resolve(
-                now,
-                &s,
-                Some(&adapter),
-                Some(("awaiting approval", "stub:registry")),
-            )
-            .clone();
-        assert_eq!(
-            (p.text.as_str(), p.source, p.rule),
+    fn a_status_maps_every_state_to_an_anchor() {
+        use Kind::{Auth, Permission, Question};
+        let blocked = |k| State::Blocked(Some(k));
+        let cases: [(State, Option<&str>, &str, &str); 16] = [
             (
-                "model-x · awaiting approval",
+                State::Working,
+                Some("Compiling"),
+                "Compiling",
+                "osc7501:working",
+            ),
+            (State::Working, None, "last row", "osc7501:working"),
+            (
+                blocked(Permission),
+                None,
+                AWAITING_APPROVAL,
+                "osc7501:blocked",
+            ),
+            (
+                blocked(Question),
+                None,
+                "awaiting answer",
+                "osc7501:blocked",
+            ),
+            (blocked(Auth), None, "awaiting sign-in", "osc7501:blocked"),
+            (
+                State::Blocked(None),
+                None,
+                "awaiting input",
+                "osc7501:blocked",
+            ),
+            (
+                blocked(Permission),
+                Some("Allow bash"),
+                "Allow bash",
+                "osc7501:blocked",
+            ),
+            (
+                blocked(Question),
+                Some("Pick one"),
+                "Pick one",
+                "osc7501:blocked",
+            ),
+            (blocked(Auth), Some("Log in"), "Log in", "osc7501:blocked"),
+            (
+                State::Blocked(None),
+                Some("Wait"),
+                "Wait",
+                "osc7501:blocked",
+            ),
+            (
+                State::Done,
+                Some("Turn complete"),
+                "Turn complete",
+                "osc7501:done",
+            ),
+            (State::Done, None, "last row", "osc7501:done"),
+            (State::Idle, Some("ignored"), "last row", "osc7501:idle"),
+            (State::Idle, None, "last row", "osc7501:idle"),
+            (
+                State::Error,
+                Some("API Error"),
+                "error: API Error",
+                "osc7501:error",
+            ),
+            (State::Error, None, "error", "osc7501:error"),
+        ];
+        for (state, msg, text, rule) in cases {
+            let mut s = FakeScreen::primary("last row");
+            s.set_status(state, msg);
+            let p = PreviewState::new()
+                .resolve(Instant::now(), &s, None)
+                .clone();
+            let working = state == State::Working;
+            assert_eq!(
+                (p.text.as_str(), p.source, p.rule, p.working),
+                (text, PreviewSource::Anchor, Some(rule), working),
+                "{state:?} {msg:?}"
+            );
+            assert_eq!(rule_reports_working(rule), Some(working), "{rule}");
+        }
+    }
+
+    /// Use text from the next qualifying tier when no message was reported,
+    /// but determine activity from reported state.
+    #[test]
+    fn a_status_takes_its_text_from_every_lower_tier() {
+        let resolve = |s: &FakeScreen, a: Option<&dyn SummaryAdapter>| {
+            let p = PreviewState::new().resolve(Instant::now(), s, a).clone();
+            (p.text, p.source, p.rule, p.working)
+        };
+        let working = |text: &str| {
+            (
+                text.to_string(),
                 PreviewSource::Anchor,
-                Some("stub:registry")
+                Some("osc7501:working"),
+                true,
+            )
+        };
+
+        // Keep the adapter anchor's model label prefix exactly once.
+        let mut s = FakeScreen::alt_titled("shell", "app");
+        s.set_status(State::Working, None);
+        let adapter = StubAdapter::working(Some("model-x"));
+        assert_eq!(resolve(&s, Some(&adapter)), working("model-x · Working"));
+
+        // Alternate-screen title, verbatim without an adapter.
+        assert_eq!(resolve(&s, None), working("app"));
+
+        // Marker.
+        let mut s = FakeScreen::primary("shell");
+        s.enter_alt();
+        s.set_status(State::Working, None);
+        assert_eq!(resolve(&s, None), working(MARKER));
+
+        // Recognized primary title.
+        let mut s = FakeScreen::primary("shell");
+        s.set_primary_title("π > fix parser");
+        s.set_status(State::Working, None);
+        assert_eq!(resolve(&s, Some(&OmpSummary)), working("fix parser"));
+
+        // Floor.
+        let mut s = FakeScreen::primary("last row");
+        s.set_status(State::Working, None);
+        assert_eq!(resolve(&s, None), working("last row"));
+
+        // Keep the working anchor's text, but prefer reported idle activity.
+        let mut s = FakeScreen::primary("✻ Hashing…");
+        s.set_status(State::Idle, None);
+        let spinner = StubAdapter {
+            live: Some(("Hashing…", "claude:spinner")),
+            label: None,
+            title_working: false,
+        };
+        assert_eq!(
+            resolve(&s, Some(&spinner)),
+            (
+                "Hashing…".to_string(),
+                PreviewSource::Anchor,
+                Some("osc7501:idle"),
+                false
             )
         );
     }
 
-    /// Invalidate the candidate on registry changes even when the screen is static.
+    /// Prefix reported text with the adapter's model label. Keep the existing
+    /// prefix when using text from an adapter anchor below it.
     #[test]
-    fn a_probe_that_changes_on_a_static_screen_reaches_the_cascade() {
+    fn a_status_prefixes_the_label_once() {
+        let adapter = StubAdapter::working(Some("model-x"));
+        let text = |state, msg| {
+            let mut s = FakeScreen::alt_titled("shell", "app");
+            s.set_status(state, msg);
+            PreviewState::new()
+                .resolve(Instant::now(), &s, Some(&adapter))
+                .text
+                .clone()
+        };
+        let permission = State::Blocked(Some(Kind::Permission));
+        assert_eq!(text(permission, None), "model-x · awaiting approval");
+        assert_eq!(text(permission, Some("Allow bash")), "model-x · Allow bash");
+        assert_eq!(text(State::Working, Some("1 shell")), "model-x · 1 shell");
+        assert_eq!(text(State::Error, None), "model-x · error");
+        assert_eq!(text(State::Done, None), "model-x · Working");
+        assert_eq!(text(State::Idle, Some("ignored")), "model-x · Working");
+    }
+
+    /// Recompute the candidate after a status change on an otherwise static
+    /// screen. Apply the standard demotion hold after clearing the status.
+    #[test]
+    fn a_status_change_on_a_static_screen_re_resolves() {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
-        let s = FakeScreen::primary("last row");
-        assert_eq!(
-            st.resolve(t0, &s, None, None).source,
-            PreviewSource::Floor,
-            "premise: no probe, no anchor"
-        );
+        let mut s = FakeScreen::primary("last row");
+        assert_eq!(st.resolve(t0, &s, None).source, PreviewSource::Floor);
 
-        // Render a rank increase in the same resolution step.
-        let probe = Some(("awaiting approval", "claude:registry-approval"));
-        let p = st.resolve(t0, &s, None, probe).clone();
+        // Increment the revision in `set_status`, as in `Emulator::process`
+        // when parsing a status record.
+        s.set_status(State::Blocked(Some(Kind::Permission)), None);
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.rule),
             (
-                "awaiting approval",
+                AWAITING_APPROVAL,
                 PreviewSource::Anchor,
-                Some("claude:registry-approval")
+                Some("osc7501:blocked")
             )
         );
 
-        // Clearing the status demotes through the standard hold.
-        assert_eq!(st.resolve(t0, &s, None, None).source, PreviewSource::Anchor);
-        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None, None).clone();
+        s.clear_status();
+        assert_eq!(st.resolve(t0, &s, None).source, PreviewSource::Anchor);
+        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source),
             ("last row", PreviewSource::Floor)
+        );
+    }
+
+    /// Recompute the candidate after parsing only a 7501 record, even without
+    /// visible screen changes. Check with the real emulator.
+    #[test]
+    fn a_record_alone_re_resolves_through_the_emulator() {
+        let t0 = Instant::now();
+        let mut st = PreviewState::new();
+        let mut emu = Emulator::new(24, 80, 100);
+        emu.process(b"last row\r\n");
+        assert_eq!(st.resolve(t0, &emu, None).source, PreviewSource::Floor);
+
+        emu.process(b"\x1b]7501;state=working:app=x\x07");
+        let p = st.resolve(t0, &emu, None).clone();
+        assert_eq!(
+            (p.text.as_str(), p.source, p.rule, p.working),
+            (
+                "last row",
+                PreviewSource::Anchor,
+                Some("osc7501:working"),
+                true
+            )
+        );
+    }
+
+    /// Disregard reported status when finalizing the preview after child exit.
+    #[test]
+    fn finalize_ignores_the_status() {
+        let t0 = Instant::now();
+        let mut st = PreviewState::new();
+        let mut s = FakeScreen::primary("running");
+        s.set_status(State::Working, Some("Compiling"));
+        assert_eq!(
+            st.resolve(t0, &s, None).rule,
+            Some("osc7501:working"),
+            "premise: the status rendered"
+        );
+
+        st.finalize(&s, None);
+        let p = st.resolve(t0, &s, None).clone();
+        assert_eq!(
+            (p.text.as_str(), p.source, p.rule, p.frozen, p.working),
+            ("running", PreviewSource::Floor, None, true, false)
         );
     }
 
@@ -574,18 +826,16 @@ mod tests {
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("shell", "app");
         let working = StubAdapter::working(None);
-        st.resolve(t0, &s, Some(&working), None);
+        st.resolve(t0, &s, Some(&working));
 
         let idle = StubAdapter::titling(false);
         s.advance();
         assert_eq!(
-            st.resolve(t0, &s, Some(&idle), None).source,
+            st.resolve(t0, &s, Some(&idle)).source,
             PreviewSource::Anchor,
             "a lost anchor must not demote instantly"
         );
-        let p = st
-            .resolve(t0 + DEMOTION_HOLD, &s, Some(&idle), None)
-            .clone();
+        let p = st.resolve(t0 + DEMOTION_HOLD, &s, Some(&idle)).clone();
         assert_eq!((p.text.as_str(), p.source), ("app", PreviewSource::Title));
     }
 
@@ -601,11 +851,11 @@ mod tests {
             label: None,
             title_working: false,
         };
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         s.advance();
         st.finalize(&s, Some(&adapter));
-        let p = st.resolve(t0, &s, Some(&adapter), None).clone();
+        let p = st.resolve(t0, &s, Some(&adapter)).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.rule, p.frozen),
             ("Ran echo ok", PreviewSource::Anchor, Some("stub:ran"), true)
@@ -613,14 +863,13 @@ mod tests {
     }
 
     /// Check `working` at each winning tier: read anchors from the rule table and titles
-    /// from the adapter; expect `false` for registry hits, verbatim titles, markers, and
-    /// floors.
+    /// from the adapter; expect `false` for verbatim titles, markers, and floors.
     #[test]
     fn working_follows_the_winning_tier() {
         let now = Instant::now();
         let alt = FakeScreen::alt_titled("shell", "app");
-        let working = |s: &FakeScreen, a: Option<&dyn SummaryAdapter>, b| {
-            PreviewState::new().resolve(now, s, a, b).working
+        let working = |s: &FakeScreen, a: Option<&dyn SummaryAdapter>| {
+            PreviewState::new().resolve(now, s, a).working
         };
 
         // Require working anchor rules to set the flag and completion rules to clear it.
@@ -634,47 +883,31 @@ mod tests {
             label: None,
             title_working: false,
         };
-        assert!(working(&alt, Some(&spinner), None), "anchor: working rule");
-        assert!(!working(&alt, Some(&ran), None), "anchor: completion rule");
-        assert!(
-            !working(
-                &alt,
-                None,
-                Some(("awaiting approval", "claude:registry-approval"))
-            ),
-            "a registry hit is blocked, never working"
-        );
-        assert!(
-            !working(
-                &alt,
-                Some(&spinner),
-                Some(("awaiting approval", "claude:registry-approval"))
-            ),
-            "the registry outranks the spinner on screen"
-        );
+        assert!(working(&alt, Some(&spinner)), "anchor: working rule");
+        assert!(!working(&alt, Some(&ran)), "anchor: completion rule");
 
         // Use the adapter's flag for normalized titles; leave verbatim titles false.
         assert!(
-            working(&alt, Some(&StubAdapter::titling(true)), None),
+            working(&alt, Some(&StubAdapter::titling(true))),
             "title: true"
         );
         assert!(
-            !working(&alt, Some(&StubAdapter::titling(false)), None),
+            !working(&alt, Some(&StubAdapter::titling(false))),
             "title: false"
         );
-        assert!(!working(&alt, None, None), "verbatim title");
+        assert!(!working(&alt, None), "verbatim title");
         let mut retained = FakeScreen::primary("shell");
         retained.set_primary_title("app");
         assert!(
-            working(&retained, Some(&StubAdapter::titling(true)), None),
+            working(&retained, Some(&StubAdapter::titling(true))),
             "retained primary title"
         );
 
         // Keep the flag false for markers and floors, which carry no agent-state evidence.
         let mut bare = FakeScreen::primary("shell");
         bare.enter_alt();
-        assert!(!working(&bare, None, None), "marker");
-        assert!(!working(&FakeScreen::primary("shell"), None, None), "floor");
+        assert!(!working(&bare, None), "marker");
+        assert!(!working(&FakeScreen::primary("shell"), None), "floor");
     }
 
     /// Check that both finalization paths clear `working`: retaining an alternate-screen
@@ -686,12 +919,12 @@ mod tests {
         let mut s = FakeScreen::alt_titled("prelaunch junk", "agent: working");
         let titled = StubAdapter::titling(true);
         assert!(
-            st.resolve(t0, &s, Some(&titled), None).working,
+            st.resolve(t0, &s, Some(&titled)).working,
             "premise: the title reported working"
         );
         s.leave_alt();
         st.finalize(&s, Some(&titled));
-        let p = st.resolve(t0, &s, Some(&titled), None).clone();
+        let p = st.resolve(t0, &s, Some(&titled)).clone();
         assert_eq!(
             (p.text.as_str(), p.frozen, p.working),
             ("agent: working", true, false),
@@ -706,7 +939,7 @@ mod tests {
             title_working: false,
         };
         st.finalize(&s, Some(&spinner));
-        let p = st.resolve(t0, &s, Some(&spinner), None).clone();
+        let p = st.resolve(t0, &s, Some(&spinner)).clone();
         assert_eq!(
             (p.rule, p.frozen, p.working),
             (Some("claude:spinner"), true, false),
@@ -721,7 +954,7 @@ mod tests {
 
         let mut st = PreviewState::new();
         let s = FakeScreen::primary("last row");
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("last row", PreviewSource::Floor, false)
@@ -729,18 +962,18 @@ mod tests {
 
         let mut st = PreviewState::new();
         let s = FakeScreen::alt_titled("shell", "app");
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), ("app", PreviewSource::Title));
 
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("shell");
         s.enter_alt();
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), (MARKER, PreviewSource::Marker));
 
         let mut st = PreviewState::new();
         let s = FakeScreen::primary("");
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), ("", PreviewSource::Floor));
     }
 
@@ -751,7 +984,7 @@ mod tests {
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("shell");
         s.set_primary_title("π > fix parser");
-        let p = st.resolve(now, &s, Some(&OmpSummary), None).clone();
+        let p = st.resolve(now, &s, Some(&OmpSummary)).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.rule, p.frozen),
             ("fix parser", PreviewSource::Title, None, false)
@@ -765,7 +998,7 @@ mod tests {
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("shell");
         s.set_primary_title("fleetcom");
-        let p = st.resolve(now, &s, Some(&CodexSummary), None).clone();
+        let p = st.resolve(now, &s, Some(&CodexSummary)).clone();
         assert_eq!((p.text.as_str(), p.source), ("shell", PreviewSource::Floor));
     }
 
@@ -776,7 +1009,7 @@ mod tests {
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("shell");
         s.set_primary_title("π > fix parser");
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), ("shell", PreviewSource::Floor));
     }
 
@@ -788,7 +1021,7 @@ mod tests {
         let mut s = FakeScreen::primary("shell");
         s.set_primary_title("π ⠋ fix parser");
         let adapter = StubAdapter::working(None);
-        let p = st.resolve(now, &s, Some(&adapter), None).clone();
+        let p = st.resolve(now, &s, Some(&adapter)).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.rule),
             ("Working", PreviewSource::Anchor, Some("stub:working"))
@@ -804,11 +1037,11 @@ mod tests {
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("shell");
         s.set_primary_title("π > one");
-        assert_eq!(st.resolve(t0, &s, Some(&OmpSummary), None).text, "one");
+        assert_eq!(st.resolve(t0, &s, Some(&OmpSummary)).text, "one");
 
         s.set_primary_title("π > two");
         let p = st
-            .resolve(t0 + TITLE_MIN_HOLD, &s, Some(&OmpSummary), None)
+            .resolve(t0 + TITLE_MIN_HOLD, &s, Some(&OmpSummary))
             .clone();
         assert_eq!(
             (p.text.as_str(), p.source),
@@ -823,14 +1056,14 @@ mod tests {
         let now = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("building");
-        assert_eq!(st.resolve(now, &s, None, None).source, PreviewSource::Floor);
+        assert_eq!(st.resolve(now, &s, None).source, PreviewSource::Floor);
 
         s.enter_alt();
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), (MARKER, PreviewSource::Marker));
 
         s.set_title("app");
-        let p = st.resolve(now, &s, None, None).clone();
+        let p = st.resolve(now, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), ("app", PreviewSource::Title));
     }
 
@@ -840,20 +1073,17 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("shell", "app");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         s.clear_title();
         assert_eq!(
-            st.resolve(t0, &s, None, None).source,
+            st.resolve(t0, &s, None).source,
             PreviewSource::Title,
             "a demotion must not render instantly"
         );
         let inside = t0 + DEMOTION_HOLD - Duration::from_millis(1);
-        assert_eq!(
-            st.resolve(inside, &s, None, None).source,
-            PreviewSource::Title
-        );
-        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None, None).clone();
+        assert_eq!(st.resolve(inside, &s, None).source, PreviewSource::Title);
+        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), (MARKER, PreviewSource::Marker));
     }
 
@@ -865,25 +1095,25 @@ mod tests {
         let ms = Duration::from_millis;
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("shell", "app");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         s.clear_title();
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
         // The title returns inside the hold: cancel, no visible change.
         s.set_title("app");
-        let p = st.resolve(t0 + ms(300), &s, None, None).clone();
+        let p = st.resolve(t0 + ms(300), &s, None).clone();
         assert_eq!((p.text.as_str(), p.source), ("app", PreviewSource::Title));
 
         // The next demotion starts a new hold interval.
         s.clear_title();
-        st.resolve(t0 + ms(400), &s, None, None);
+        st.resolve(t0 + ms(400), &s, None);
         assert_eq!(
-            st.resolve(t0 + ms(900), &s, None, None).source,
+            st.resolve(t0 + ms(900), &s, None).source,
             PreviewSource::Title,
             "the canceled hold must not shorten the fresh one"
         );
         assert_eq!(
-            st.resolve(t0 + ms(1_000), &s, None, None).source,
+            st.resolve(t0 + ms(1_000), &s, None).source,
             PreviewSource::Marker
         );
     }
@@ -895,20 +1125,19 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("shell", "app");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         // First demoted candidate: the marker.
         s.clear_title();
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
         // Change the pending candidate to a floor; keep the timer at t0.
         s.leave_alt();
         s.set_floor("done 3 tests");
         assert_eq!(
-            st.resolve(t0 + Duration::from_millis(300), &s, None, None)
-                .source,
+            st.resolve(t0 + Duration::from_millis(300), &s, None).source,
             PreviewSource::Title
         );
-        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None, None).clone();
+        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source),
             ("done 3 tests", PreviewSource::Floor),
@@ -924,14 +1153,14 @@ mod tests {
         let ms = Duration::from_millis;
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("shell", "one");
-        assert_eq!(st.resolve(t0, &s, None, None).text, "one");
+        assert_eq!(st.resolve(t0, &s, None).text, "one");
 
         s.set_title("two");
-        assert_eq!(st.resolve(t0 + ms(200), &s, None, None).text, "one");
+        assert_eq!(st.resolve(t0 + ms(200), &s, None).text, "one");
         s.set_title("three");
-        assert_eq!(st.resolve(t0 + ms(300), &s, None, None).text, "one");
+        assert_eq!(st.resolve(t0 + ms(300), &s, None).text, "one");
         assert_eq!(
-            st.resolve(t0 + TITLE_MIN_HOLD, &s, None, None).text,
+            st.resolve(t0 + TITLE_MIN_HOLD, &s, None).text,
             "three",
             "the newest candidate wins at the deadline"
         );
@@ -943,9 +1172,9 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("compiling foo");
-        assert_eq!(st.resolve(t0, &s, None, None).text, "compiling foo");
+        assert_eq!(st.resolve(t0, &s, None).text, "compiling foo");
         s.set_floor("compiling bar");
-        assert_eq!(st.resolve(t0, &s, None, None).text, "compiling bar");
+        assert_eq!(st.resolve(t0, &s, None).text, "compiling bar");
     }
 
     /// With an unchanged resolution key, retain the candidate without re-reading the
@@ -956,14 +1185,14 @@ mod tests {
         let ms = Duration::from_millis;
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("steady");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
         assert_eq!(s.floor_calls.get(), 1);
 
-        st.resolve(t0 + ms(200), &s, None, None);
+        st.resolve(t0 + ms(200), &s, None);
         assert_eq!(s.floor_calls.get(), 1, "unchanged key must not re-read");
 
         s.advance();
-        st.resolve(t0 + ms(400), &s, None, None);
+        st.resolve(t0 + ms(400), &s, None);
         assert_eq!(s.floor_calls.get(), 2, "a revision bump must recompute");
     }
 
@@ -974,11 +1203,11 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("a long row that fit");
-        assert_eq!(st.resolve(t0, &s, None, None).text, "a long row that fit");
+        assert_eq!(st.resolve(t0, &s, None).text, "a long row that fit");
 
         s.set_floor("a long row");
         assert_eq!(
-            st.resolve(t0, &s, None, None).text,
+            st.resolve(t0, &s, None).text,
             "a long row",
             "the reflowed floor must render, not the carried candidate"
         );
@@ -991,11 +1220,11 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("running");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         s.set_floor("test result: ok");
         st.finalize(&s, None);
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("test result: ok", PreviewSource::Floor, true)
@@ -1009,12 +1238,12 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("prelaunch junk", "agent: working");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         // Apply the exit's 1049l without an intervening live resolution.
         s.leave_alt();
         st.finalize(&s, None);
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("agent: working", PreviewSource::Title, true)
@@ -1022,7 +1251,7 @@ mod tests {
 
         s.set_floor("stray");
         assert_eq!(
-            st.resolve(t0 + Duration::from_secs(5), &s, None, None).text,
+            st.resolve(t0 + Duration::from_secs(5), &s, None).text,
             "agent: working",
             "resolution must short-circuit to the frozen value"
         );
@@ -1035,11 +1264,11 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("prelaunch junk", "agent: working");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         // Apply teardown and resolve on a tick before output completion.
         s.leave_alt();
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             p.source,
             PreviewSource::Title,
@@ -1047,7 +1276,7 @@ mod tests {
         );
 
         st.finalize(&s, None);
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("agent: working", PreviewSource::Title, true)
@@ -1061,14 +1290,14 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("prelaunch junk", "agent: working");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         // The child returns to the primary screen and keeps printing; the
         // hold expires and commits the floor, stamped primary.
         s.leave_alt();
         s.set_floor("wrote 12 files");
-        st.resolve(t0, &s, None, None);
-        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None, None).clone();
+        st.resolve(t0, &s, None);
+        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source),
             ("wrote 12 files", PreviewSource::Floor),
@@ -1077,7 +1306,7 @@ mod tests {
 
         s.set_floor("exit summary");
         st.finalize(&s, None);
-        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None, None).clone();
+        let p = st.resolve(t0 + DEMOTION_HOLD, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("exit summary", PreviewSource::Floor, true),
@@ -1092,16 +1321,16 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("prelaunch junk", "agent: working");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         // Teardown observed (snapshot: "prelaunch junk"), title still held.
         s.leave_alt();
-        assert_eq!(st.resolve(t0, &s, None, None).source, PreviewSource::Title);
+        assert_eq!(st.resolve(t0, &s, None).source, PreviewSource::Title);
 
         // Write a real final line before exit, inside the hold.
         s.set_floor("done");
         st.finalize(&s, None);
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("done", PreviewSource::Floor, true),
@@ -1117,18 +1346,18 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("prelaunch junk", "agent: working");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         s.leave_alt();
-        assert_eq!(st.resolve(t0, &s, None, None).source, PreviewSource::Title);
+        assert_eq!(st.resolve(t0, &s, None).source, PreviewSource::Title);
 
         // A later advance changes the revision (and drops the title) but
         // leaves the floor untouched: nothing visible moved.
         s.clear_title();
-        assert_eq!(st.resolve(t0, &s, None, None).source, PreviewSource::Title);
+        assert_eq!(st.resolve(t0, &s, None).source, PreviewSource::Title);
 
         st.finalize(&s, None);
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("agent: working", PreviewSource::Title, true),
@@ -1146,7 +1375,7 @@ mod tests {
         emu.process(b"prelaunch junk\r\n");
         emu.process(b"\x1b[?1049h\x1b]0;working\x07app body");
         assert_eq!(
-            st.resolve(t0, &emu, None, None).source,
+            st.resolve(t0, &emu, None).source,
             PreviewSource::Title,
             "premise: the title rendered under the alt screen"
         );
@@ -1159,7 +1388,7 @@ mod tests {
             "premise: the snapshot is the restore, not the successor line"
         );
         st.finalize(&emu, None);
-        let p = st.resolve(t0, &emu, None, None).clone();
+        let p = st.resolve(t0, &emu, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("done", PreviewSource::Floor, true)
@@ -1175,10 +1404,7 @@ mod tests {
         let mut emu = Emulator::new(24, 40, 100);
         emu.process(b"prelaunch junk that will wrap\r\n");
         emu.process(b"\x1b[?1049h\x1b]0;working\x07app body");
-        assert_eq!(
-            st.resolve(t0, &emu, None, None).source,
-            PreviewSource::Title
-        );
+        assert_eq!(st.resolve(t0, &emu, None).source, PreviewSource::Title);
 
         emu.process(b"\x1b[?1049l");
         let before = emu.live_floor();
@@ -1189,7 +1415,7 @@ mod tests {
             "premise: the reflow moved the floor"
         );
         st.finalize(&emu, None);
-        let p = st.resolve(t0, &emu, None, None).clone();
+        let p = st.resolve(t0, &emu, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("working", PreviewSource::Title, true),
@@ -1206,16 +1432,13 @@ mod tests {
         let mut emu = Emulator::new(24, 40, 100);
         emu.process(b"prelaunch junk that will wrap\r\n");
         emu.process(b"\x1b[?1049h\x1b]0;working\x07app body");
-        assert_eq!(
-            st.resolve(t0, &emu, None, None).source,
-            PreviewSource::Title
-        );
+        assert_eq!(st.resolve(t0, &emu, None).source, PreviewSource::Title);
 
         emu.process(b"\x1b[?1049l");
         emu.process(b"done\r\n");
         emu.resize(24, 20);
         st.finalize(&emu, None);
-        let p = st.resolve(t0, &emu, None, None).clone();
+        let p = st.resolve(t0, &emu, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("done", PreviewSource::Floor, true),
@@ -1230,11 +1453,11 @@ mod tests {
         let t0 = Instant::now();
         let mut st = PreviewState::new();
         let mut s = FakeScreen::alt_titled("shell", "step 1");
-        st.resolve(t0, &s, None, None);
+        st.resolve(t0, &s, None);
 
         s.set_title("step 2: done");
         st.finalize(&s, None);
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             ("step 2: done", PreviewSource::Title, true)
@@ -1249,7 +1472,7 @@ mod tests {
         let mut st = PreviewState::new();
         let mut s = FakeScreen::primary("\u{2570}\u{2500} idle box \u{2500}\u{256f}");
         s.set_primary_title("\u{3c0} \u{2819} fix parser");
-        let p = st.resolve(t0, &s, Some(&OmpSummary), None).clone();
+        let p = st.resolve(t0, &s, Some(&OmpSummary)).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.working),
             ("fix parser", PreviewSource::Title, true),
@@ -1257,7 +1480,7 @@ mod tests {
         );
 
         st.finalize(&s, Some(&OmpSummary));
-        let p = st.resolve(t0, &s, Some(&OmpSummary), None).clone();
+        let p = st.resolve(t0, &s, Some(&OmpSummary)).clone();
         assert_eq!(
             (p.text.as_str(), p.source, p.frozen),
             (
@@ -1274,7 +1497,7 @@ mod tests {
         let mut st = PreviewState::new();
         let t0 = Instant::now();
         let s = FakeScreen::primary("  gpt-5.6-sol high · fleetcom · 89.9K used");
-        let p = st.resolve(t0, &s, None, None).clone();
+        let p = st.resolve(t0, &s, None).clone();
         assert_eq!(
             (p.text.as_str(), p.source),
             (

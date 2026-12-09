@@ -562,6 +562,31 @@ wrapper_oracle!(wrapper_wide_emoji, "wide_emoji.bin");
 wrapper_oracle!(wrapper_dec_scrollregion, "dec_scrollregion.bin");
 wrapper_oracle!(wrapper_topregion_scroll, "topregion_scroll.bin");
 
+/// OSC 7501 sequences leave the grid exactly as the raw backend leaves it, fed
+/// whole or one byte per read: `process` splits each chunk at a sequence's end
+/// but still hands vte every byte, in order.
+#[test]
+fn wrapper_osc7501_stream() {
+    let stream: &[u8] = b"\x1b]7501;?\x07\x1b[c\x1b[31mshell\x1b[0m\r\n\
+        \x1b]7501;state=idle:app=omp\x1b\\$ \x1b]0;title\x07\
+        \x1b[?1049h\x1b]7501;state=working:app=claude-code:msg=aGk=\x07alt body\
+        \x1b[?2026h\x1b]7501;state=blocked:kind=question\x07frame\x1b[?2026l\
+        \x1b]7501;state=working\x18 aborted\x1b]7501;state=clear\x07\
+        \x1b[?1049lafter\x1b]7501;?\x1b\\tail";
+    assert_wrapper_matches("osc7501 stream", stream);
+
+    let al = alacritty(stream);
+    let mut emu = crate::testutil::corpus_emulator();
+    for byte in stream.chunks(1) {
+        emu.process(byte);
+    }
+    let (al_bytes, al_cursor, al_hidden) = ansi::formatted(&al);
+    let (emu_bytes, emu_cursor, emu_hidden) = emu.formatted();
+    assert!(emu_bytes == al_bytes, "byte reads: styled cells");
+    assert_eq!(emu.contents(), ansi::contents(&al), "byte reads: screen");
+    assert_eq!((emu_cursor, emu_hidden), (al_cursor, al_hidden));
+}
+
 // codex_0158_terminal: release-binary output with locally scripted model responses.
 
 const REPLY: &str = "PHASE0 COMPLETE. Deterministic local response.";

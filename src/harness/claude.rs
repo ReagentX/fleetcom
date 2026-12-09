@@ -15,7 +15,6 @@ use std::{
     time::SystemTime,
 };
 
-use super::summary::AWAITING_APPROVAL;
 use super::{CapturePaths, Harness, SpawnPlan, capture_id, env_home, home_root};
 
 pub struct Claude;
@@ -72,23 +71,9 @@ impl Harness for Claude {
     ) -> Option<String> {
         Some(record_for_pid(pid, cwd, spawned, home)?.id)
     }
-
-    fn live_blocked_status(
-        &self,
-        pid: u32,
-        cwd: &Path,
-        spawned: SystemTime,
-        home: Option<&Path>,
-    ) -> Option<(String, &'static str)> {
-        let rec = record_for_pid(pid, cwd, spawned, home)?;
-        // Override the screen-derived preview only for `waiting`.
-        rec.waiting
-            .then(|| waiting_preview(rec.waiting_for.as_deref()))
-    }
 }
 
-/// Validated fields used to correlate a registry record with a task and render
-/// its blocked status.
+/// Validated fields used to correlate a registry record with a task.
 struct SessionRecord {
     /// Validate `sessionId` with [`super::is_uuid`].
     id: String,
@@ -96,26 +81,10 @@ struct SessionRecord {
     cwd: PathBuf,
     /// `startedAt`, in epoch milliseconds.
     started_at: u128,
-    /// Whether `status` is `waiting`.
-    waiting: bool,
-    /// Optional `waitingFor` text.
-    waiting_for: Option<String>,
 }
 
-/// Map a `waitingFor` reason to preview text and its matcher ID. Permission
-/// prompts use the same text as the screen matcher; other non-empty reasons
-/// remain verbatim. A missing reason falls back to `awaiting input`.
-fn waiting_preview(reason: Option<&str>) -> (String, &'static str) {
-    match reason.filter(|r| !r.is_empty()) {
-        Some("permission prompt") => (AWAITING_APPROVAL.to_string(), "claude:registry-approval"),
-        Some(other) => (other.to_string(), "claude:registry-waiting"),
-        None => ("awaiting input".to_string(), "claude:registry-waiting"),
-    }
-}
-
-/// Parse one interactive registry record. Malformed records and other `kind`
-/// values return `None`; a missing or unrecognized status remains valid but
-/// does not set `waiting`.
+/// Parse one interactive registry record. Return `None` for malformed records
+/// and other `kind` values. Ignore `status`.
 fn parse_record(text: &str) -> Option<SessionRecord> {
     let v = jzon::parse(text).ok()?;
     if v["kind"].as_str()? != "interactive" {
@@ -126,8 +95,6 @@ fn parse_record(text: &str) -> Option<SessionRecord> {
         pid: v["pid"].as_i32().filter(|p| *p > 0)?,
         cwd: PathBuf::from(v["cwd"].as_str()?),
         started_at: u128::from(v["startedAt"].as_u64()?),
-        waiting: v["status"].as_str() == Some("waiting"),
-        waiting_for: v["waitingFor"].as_str().map(str::to_string),
     })
 }
 
@@ -330,8 +297,6 @@ mod tests {
         let rec = record_for_pid(LIVE_PID, cwd, at_ms(LIVE_STARTED), Some(&home))
             .expect("the live record must parse");
         assert_eq!(rec.id, OTHER);
-        assert!(!rec.waiting, "the record's status is `idle`");
-        assert_eq!(rec.waiting_for, None);
         assert_eq!(
             Claude
                 .live_session_id(LIVE_PID, cwd, at_ms(LIVE_STARTED), Some(&home))
@@ -474,13 +439,18 @@ mod tests {
         assert!(record_for_pid(LIVE_PID, cwd, spawned, Some(&bare)).is_none());
     }
 
-    /// Status values other than `waiting` do not invalidate the session ID.
+    /// Accept the session ID regardless of `status`, including its absence.
     #[test]
     fn record_for_pid_keeps_the_id_under_an_unread_status() {
         let home = temp("claude_registry_status");
         let cwd = Path::new("/w");
         let spawned = at_ms(LIVE_STARTED);
-        for tail in ["", r#","status":"hibernating""#, r#","status":"busy""#] {
+        for tail in [
+            "",
+            r#","status":"hibernating""#,
+            r#","status":"busy""#,
+            r#","status":"waiting","waitingFor":"permission prompt""#,
+        ] {
             install_record(
                 &home,
                 7,
@@ -488,85 +458,6 @@ mod tests {
             );
             let rec = record_for_pid(7, cwd, spawned, Some(&home)).expect("the record must parse");
             assert_eq!(rec.id, ID, "{tail:?}");
-            assert!(!rec.waiting, "{tail:?}");
         }
-    }
-
-    /// Permission prompts use the approval label, other reasons remain
-    /// verbatim, and an absent reason falls back to `awaiting input`.
-    #[test]
-    fn live_blocked_status_maps_every_waiting_reason() {
-        let home = temp("claude_blocked_reasons");
-        let cwd = Path::new("/w");
-        let spawned = at_ms(LIVE_STARTED);
-        let probe = |tail: &str| {
-            install_record(
-                &home,
-                7,
-                &record(7, ID, "/w", LIVE_STARTED, "interactive", tail),
-            );
-            Claude.live_blocked_status(7, cwd, spawned, Some(&home))
-        };
-
-        assert_eq!(
-            probe(r#","status":"waiting","waitingFor":"permission prompt""#),
-            Some(("awaiting approval".to_string(), "claude:registry-approval"))
-        );
-        for reason in [
-            "input needed",
-            "dialog open",
-            "sandbox request",
-            "worker request",
-            "quantum entanglement request",
-        ] {
-            assert_eq!(
-                probe(&format!(r#","status":"waiting","waitingFor":"{reason}""#)),
-                Some((reason.to_string(), "claude:registry-waiting")),
-                "{reason}"
-            );
-        }
-        for tail in [
-            r#","status":"waiting""#,
-            r#","status":"waiting","waitingFor":"""#,
-        ] {
-            assert_eq!(
-                probe(tail),
-                Some(("awaiting input".to_string(), "claude:registry-waiting")),
-                "{tail:?}"
-            );
-        }
-    }
-
-    /// Only `waiting` produces a blocked-status preview.
-    #[test]
-    fn live_blocked_status_answers_for_waiting_alone() {
-        let home = temp("claude_blocked_states");
-        let cwd = Path::new("/w");
-        let spawned = at_ms(LIVE_STARTED);
-        let probe = |tail: &str| {
-            install_record(
-                &home,
-                7,
-                &record(7, ID, "/w", LIVE_STARTED, "interactive", tail),
-            );
-            Claude.live_blocked_status(7, cwd, spawned, Some(&home))
-        };
-
-        for tail in [
-            r#","status":"busy""#,
-            r#","status":"shell""#,
-            r#","status":"idle""#,
-            r#","status":"hibernating""#,
-            "",
-            // A reason without `status: waiting` is not blocked.
-            r#","waitingFor":"permission prompt""#,
-        ] {
-            assert_eq!(probe(tail), None, "{tail:?}");
-        }
-        // A missing record contributes no status.
-        assert_eq!(
-            Claude.live_blocked_status(9, cwd, spawned, Some(&home)),
-            None
-        );
     }
 }
