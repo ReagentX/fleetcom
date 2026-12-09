@@ -18,7 +18,7 @@ use crossterm::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{App, DirKind, GroupMode, Mode, Row, SessionPage, SpawnPage, Target},
+    app::{App, DirKind, GroupMode, JUMP_HINT, Mode, Row, SessionPage, SpawnPage, Target},
     editbuf::EditBuffer,
     format::{pad, rel_time, truncate},
     path,
@@ -38,7 +38,7 @@ pub fn render(out: &mut impl Write, app: &mut App) -> io::Result<bool> {
     let (base, overlay): (Layer, Option<Layer>) = match app.mode {
         Mode::Attached => (render_attached, None),
         Mode::Disconnected => (render_disconnected, None),
-        Mode::Peek => (render_dashboard, Some(render_peek)),
+        Mode::Peek | Mode::Jump { from_peek: true } => (render_dashboard, Some(render_peek)),
         Mode::PickDir => (render_dashboard, Some(render_pickdir)),
         Mode::PickGroup(_) => (render_dashboard, Some(render_pickgroup)),
         Mode::Find => (render_dashboard, Some(render_find)),
@@ -47,9 +47,11 @@ pub fn render(out: &mut impl Write, app: &mut App) -> io::Result<bool> {
         Mode::Spawn if app.spawn_page == SpawnPage::Agent => {
             (render_dashboard, Some(render_agent_page))
         }
-        Mode::Dashboard | Mode::Spawn | Mode::SaveSession | Mode::Rename(_) => {
-            (render_dashboard, None)
-        }
+        Mode::Dashboard
+        | Mode::Jump { from_peek: false }
+        | Mode::Spawn
+        | Mode::SaveSession
+        | Mode::Rename(_) => (render_dashboard, None),
     };
     base(&mut buf, app)?;
     if let Some(overlay) = overlay {
@@ -181,14 +183,16 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
             Row::Section(label) => dim(out, y, &format!("  {label}"), cols)?,
             Row::Task(ti) => {
                 let v = &app.views[*ti];
+                let label = app.jump_label(v.id);
                 if app.selected_id == Some(v.id) {
-                    highlight(out, y, &task_row(v, cols), cols, app.terminal_focused)?;
+                    let row = task_row(v, label, cols);
+                    highlight(out, y, &row, cols, app.terminal_focused)?;
                 } else if v.preview.source == PreviewSource::Marker {
                     // The marker is a placeholder, not output: dim the
                     // preview cell so it reads as metadata.
-                    dim_preview_row(out, y, v, cols)?;
+                    dim_preview_row(out, y, v, label, cols)?;
                 } else {
-                    put(out, y, &task_row(v, cols), cols)?;
+                    put(out, y, &task_row(v, label, cols), cols)?;
                 }
             }
         }
@@ -214,6 +218,7 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
     // spawn prompt, use the footer for the Tab hint.
     let footer = match app.mode {
         Mode::Spawn => tab_hint("  enter run", "agents", app.agents.len()),
+        Mode::Jump { .. } => format!("  {JUMP_HINT}"),
         _ => dashboard_hint(app.chord_target()),
     };
     dim(out, rows.saturating_sub(1), &footer, cols)?;
@@ -362,13 +367,16 @@ fn title_width(cols: usize) -> usize {
     26.min(cols / 3)
 }
 
-/// Split a task row into its leading, preview, and time cells so the preview
-/// can be styled independently. Each cell is padded to its display-column
-/// budget, and the budgets sum to `cols`.
-fn task_row_parts(v: &TaskView, cols: usize) -> (String, String, String) {
+/// Split a task row into leading, preview, and time cells to style the preview
+/// independently. Pad each cell to its column budget for a total of `cols`.
+/// Draw `label` in place of `◆` when provided.
+fn task_row_parts(v: &TaskView, label: Option<char>, cols: usize) -> (String, String, String) {
     // Place marks at the left of the two-column indent, tag before flag.
     // Pad unused columns to keep the status glyph and later cells aligned.
-    let marks: String = [(v.tagged, '◆'), (v.flagship, '⚑')]
+    // Keep the digit visible on a task untagged since arming because the user
+    // can still jump to it.
+    let tag = (v.tagged || label.is_some(), label.unwrap_or('◆'));
+    let marks: String = [tag, (v.flagship, '⚑')]
         .into_iter()
         .filter_map(|(on, c)| on.then_some(c))
         .collect();
@@ -391,15 +399,21 @@ fn task_row_parts(v: &TaskView, cols: usize) -> (String, String, String) {
     )
 }
 
-fn task_row(v: &TaskView, cols: usize) -> String {
-    let (lead, preview, time) = task_row_parts(v, cols);
+fn task_row(v: &TaskView, label: Option<char>, cols: usize) -> String {
+    let (lead, preview, time) = task_row_parts(v, label, cols);
     format!("{lead}{preview}{time}")
 }
 
 /// Paint a task row with only its padded preview cell dimmed.
-fn dim_preview_row(out: &mut impl Write, y: u16, v: &TaskView, cols: usize) -> io::Result<()> {
+fn dim_preview_row(
+    out: &mut impl Write,
+    y: u16,
+    v: &TaskView,
+    label: Option<char>,
+    cols: usize,
+) -> io::Result<()> {
     // Clamp each styled cell to the display columns still available.
-    let (lead, preview, time) = task_row_parts(v, cols);
+    let (lead, preview, time) = task_row_parts(v, label, cols);
     let lead = truncate(&lead, cols);
     let mut rem = cols - lead.width();
     let preview = truncate(&preview, rem);
@@ -489,11 +503,14 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
         .map_or((&[], false), |s| (&s.lines, s.alt_screen));
     let tail = peek_window(lines, bh.saturating_sub(2), alt_screen);
 
-    // Include the preview source and in-process matcher in the peek footer.
-    let footer = format!(
-        " space/esc close · enter attach · preview: {} ",
-        preview_provenance(&v.preview)
-    );
+    // Show the jump controls while armed. In this mode, press Space or Enter
+    // to cancel the jump.
+    // Include the preview source and any in-process matcher in either mode.
+    let keys = match app.mode {
+        Mode::Jump { .. } => JUMP_HINT,
+        _ => "space/esc close · enter attach",
+    };
+    let footer = format!(" {keys} · preview: {} ", preview_provenance(&v.preview));
     render_overlay(
         out,
         app,
@@ -554,11 +571,12 @@ impl Control {
 
 /// Controls-overlay entries. Place the first half of each group in the left column and
 /// the second half in the right.
-const CONTROLS: [Control; 21] = [
+const CONTROLS: [Control; 22] = [
     Control::new("↑↓ / kj", "move selection", "Navigate"),
     Control::new("Tab ⇧Tab", "jump section", "Navigate"),
     Control::new("/", "find a task", "Navigate"),
     Control::new("M", "next tagged", "Navigate"),
+    Control::new("'", "jump to tagged", "Navigate"),
     Control::new("enter", "attach", "Act"),
     Control::new("space", "peek", "Act"),
     Control::new("r", "rerun finished", "Act"),
@@ -1329,7 +1347,7 @@ mod tests {
             for tagged in [false, true] {
                 let mut v = timed_view(lifecycle, quiet_ago, finished_ago);
                 v.tagged = tagged;
-                let row = task_row(&v, 80);
+                let row = task_row(&v, None, 80);
                 assert!(
                     row.ends_with(want),
                     "{lifecycle:?} wanted {want:?}: {row:?}"
@@ -1363,7 +1381,7 @@ mod tests {
         for (lifecycle, working, glyph) in cases {
             let mut v = timed_view(lifecycle, None, None);
             v.preview.working = working;
-            let row = task_row(&v, 80);
+            let row = task_row(&v, None, 80);
             let body: String = row.chars().skip(2).collect();
             assert!(
                 body.starts_with(&format!("{glyph} ")),
@@ -1377,20 +1395,20 @@ mod tests {
     #[test]
     fn stopped_row_has_a_blank_glyph_and_time_cell() {
         let v = timed_view(Lifecycle::Stopped, None, None);
-        let (lead, _, time) = task_row_parts(&v, 80);
+        let (lead, _, time) = task_row_parts(&v, None, 80);
         let body: String = lead.chars().skip(2).collect();
         assert!(body.starts_with("  "), "{lead:?}");
         assert_eq!(time, " ", "the time cell is its separator alone");
-        assert_eq!(task_row(&v, 80).width(), 80);
+        assert_eq!(task_row(&v, None, 80).width(), 80);
     }
 
     /// Title a dashboard row with the task's custom name when set.
     #[test]
     fn task_row_prefers_the_custom_name() {
-        let row = task_row(&view(None), 80);
+        let row = task_row(&view(None), None, 80);
         assert!(row.contains("cargo test"), "row was {row:?}");
 
-        let row = task_row(&view(Some("api server")), 80);
+        let row = task_row(&view(Some("api server")), None, 80);
         assert!(row.contains("api server"), "row was {row:?}");
         assert!(
             !row.contains("cargo test"),
@@ -1418,7 +1436,7 @@ mod tests {
                     let mut v = timed_view(Lifecycle::Active, None, None);
                     v.name = Some(title.to_string());
                     v.preview = Preview::floor(preview.to_string());
-                    let row = task_row(&v, cols);
+                    let row = task_row(&v, None, cols);
                     assert_eq!(
                         row.width(),
                         cols,
@@ -1438,8 +1456,8 @@ mod tests {
         let mut wide = timed_view(Lifecycle::Active, None, None);
         wide.name = Some("日本語のテスト".into());
         wide.preview = Preview::floor("進捗 50% 😀".into());
-        let (al, ap, at) = task_row_parts(&ascii, cols);
-        let (wl, wp, wt) = task_row_parts(&wide, cols);
+        let (al, ap, at) = task_row_parts(&ascii, None, cols);
+        let (wl, wp, wt) = task_row_parts(&wide, None, cols);
         assert_eq!(al.width(), wl.width(), "lead width varies with content");
         assert_eq!(ap.width(), wp.width(), "preview width varies with content");
         assert_eq!(at.width(), wt.width(), "time width varies with content");
@@ -1570,7 +1588,10 @@ mod tests {
             let label = hint.strip_prefix("Ctrl-] back to ").unwrap();
             assert_eq!(label.width(), budget, "cols {cols}: {hint:?}");
             assert!(label.ends_with('…'), "{hint:?}");
-            assert!(task_row(&v, cols).contains(label), "row and hint disagree");
+            assert!(
+                task_row(&v, None, cols).contains(label),
+                "row and hint disagree"
+            );
         }
         // Use the command for an unnamed task, consistent with `display_label`.
         let hint = chord_hint(Some(Target::Task(1)), &[view(None)], 80);
@@ -1631,12 +1652,12 @@ mod tests {
     #[test]
     fn task_row_marks_occupy_the_indent_without_shifting() {
         for cols in [40usize, 80] {
-            let plain = task_row(&timed_view(Lifecycle::Active, None, None), cols);
+            let plain = task_row(&timed_view(Lifecycle::Active, None, None), None, cols);
             for (tagged, flagship) in [(false, false), (true, false), (false, true), (true, true)] {
                 let mut v = timed_view(Lifecycle::Active, None, None);
                 v.tagged = tagged;
                 v.flagship = flagship;
-                let row = task_row(&v, cols);
+                let row = task_row(&v, None, cols);
                 assert_eq!(row.width(), cols, "{row:?}");
                 let cells: Vec<char> = row.chars().collect();
                 let want = match (tagged, flagship) {
@@ -1652,6 +1673,37 @@ mod tests {
                 assert_eq!(rest(&row), rest(&plain));
             }
         }
+    }
+
+    /// Draw the digit in the tag column, with or without a tag. Preserve `⚑`
+    /// when present and leave every later cell unchanged.
+    #[test]
+    fn task_row_jump_label_takes_the_tag_column() {
+        for (tagged, flagship, want) in [
+            (true, false, ['3', ' ']),
+            (true, true, ['3', '⚑']),
+            (false, false, ['3', ' ']),
+        ] {
+            let mut v = timed_view(Lifecycle::Active, None, None);
+            v.tagged = tagged;
+            v.flagship = flagship;
+            let marked = task_row(&v, None, 80);
+            let row = task_row(&v, Some('3'), 80);
+            assert_eq!(row.width(), 80, "{row:?}");
+            let cells: Vec<char> = row.chars().collect();
+            assert_eq!(cells[..2], want, "{row:?}");
+            let rest = |r: &str| r.chars().skip(2).collect::<String>();
+            assert_eq!(rest(&row), rest(&marked));
+        }
+    }
+
+    /// List `'` immediately after `M` under Navigate.
+    #[test]
+    fn controls_list_the_jump_key_after_next_tagged() {
+        let keys: Vec<&str> = CONTROLS.iter().map(|c| c.key).collect();
+        let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+        assert_eq!(at("'"), at("M") + 1);
+        assert_eq!(CONTROLS[at("'")].group, "Navigate");
     }
 
     /// List both flagship keys in the controls overlay under their respective groups.

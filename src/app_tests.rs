@@ -1837,6 +1837,203 @@ fn cycle_tagged_mutates_no_task_state() {
     assert_eq!(app.selected_id, Some(3));
 }
 
+// --- `'` jump to tagged tasks ------------------------------------------
+
+/// Build a state-grouped fleet with twelve tagged tasks and two untagged ones.
+/// Put tasks 1–6 in `/jump/b` and 7–12 in `/jump/a` to get 7–12, then 1–6
+/// when sorting the tagged tasks by directory and ID.
+fn jump_fleet() -> App {
+    let mut app = App::new_local(40, 100);
+    let (a, b) = (PathBuf::from("/jump/a"), PathBuf::from("/jump/b"));
+    app.views = (1..=12)
+        .map(|id| view(id, if id <= 6 { b.clone() } else { a.clone() }, true, None))
+        .chain((13..=14).map(|id| view(id, a.clone(), false, None)))
+        .collect();
+    app.selected_id = Some(13);
+    app
+}
+
+/// Arm the jump from the dashboard with `'`.
+fn armed(mut app: App) -> App {
+    app.hit(key(KeyCode::Char('\'')));
+    assert_eq!(app.mode, Mode::Jump { from_peek: false });
+    app
+}
+
+/// Assign digits to the first ten tagged tasks in display order when arming.
+#[test]
+fn arm_jump_freezes_the_first_ten_tagged_rows_in_display_order() {
+    let app = armed(jump_fleet());
+    assert_eq!(app.jump_ids, vec![7, 8, 9, 10, 11, 12, 1, 2, 3, 4]);
+    assert_eq!(app.jump_label(7), Some('1'));
+    assert_eq!(app.jump_label(4), Some('0'), "the tenth slot takes `0`");
+    assert_eq!(app.jump_label(5), None, "eleventh tag: no key");
+    assert_eq!(app.jump_label(13), None, "untagged: no key");
+
+    let mut app = jump_fleet();
+    app.mode = Mode::Peek;
+    app.hit(key(KeyCode::Char('\'')));
+    assert_eq!(app.mode, Mode::Jump { from_peek: true });
+}
+
+/// While armed, draw digits in the tag column and keep `◆` past the tenth
+/// tagged task. Draw `◆` on every tagged row when unarmed. Show the jump hint
+/// in the dashboard footer and, when arming from Peek, in the overlay footer.
+#[test]
+fn armed_rows_draw_their_jump_keys_in_the_tag_column() {
+    let mut app = jump_fleet();
+    let frame = painted(&mut app);
+    assert_eq!(frame.matches("◆ ✻ true").count(), 12, "{frame:?}");
+    assert!(!frame.contains("1 ✻ true"), "{frame:?}");
+
+    let mut app = armed(app);
+    let frame = painted(&mut app);
+    for k in JUMP_KEYS {
+        assert_eq!(
+            frame.matches(&format!("{k} ✻ true")).count(),
+            1,
+            "{k}: {frame:?}"
+        );
+    }
+    assert_eq!(frame.matches("◆ ✻ true").count(), 2, "{frame:?}");
+    assert!(frame.contains("1–9, 0 jump · esc cancel"), "{frame:?}");
+
+    app.mode = Mode::Jump { from_peek: true };
+    let frame = painted(&mut app);
+    assert!(frame.contains("  1–9, 0 jump · esc cancel"), "{frame:?}");
+    assert!(frame.contains("1 ✻ true"), "{frame:?}");
+    // Check the overlay footer as well as the dashboard footer under it.
+    assert!(
+        frame.contains(" 1–9, 0 jump · esc cancel · preview:"),
+        "{frame:?}"
+    );
+    assert!(!frame.contains("enter attach"), "{frame:?}");
+}
+
+/// Select and attach to the assigned task by digit from the dashboard or Peek.
+#[test]
+fn jump_key_selects_and_attaches() {
+    let mut app = armed(jump_fleet());
+    app.hit(key(KeyCode::Char('3')));
+    assert_eq!(app.mode, Mode::Attached);
+    assert_eq!(app.focused_id, Some(9));
+    assert_eq!(app.selected_id, Some(9), "the selection follows the jump");
+
+    let mut app = jump_fleet();
+    app.mode = Mode::Peek;
+    app.hit(key(KeyCode::Char('\'')));
+    app.hit(key(KeyCode::Char('0')));
+    assert_eq!(app.mode, Mode::Attached);
+    assert_eq!(app.focused_id, Some(4));
+    assert_eq!(app.selected_id, Some(4));
+}
+
+/// On cancellation, return to the mode where the user armed the jump and
+/// consume the key. Still disconnect on Ctrl-C.
+#[test]
+fn non_jump_key_only_disarms() {
+    for k in [
+        key(KeyCode::Char('q')),
+        key(KeyCode::Char('j')),
+        key(KeyCode::Char('m')),
+        key(KeyCode::Char('\'')),
+        key(KeyCode::Enter),
+        key(KeyCode::Esc),
+        ctrl(KeyCode::Char(']')),
+        // Exercise crossterm's legacy mappings for Ctrl-] and Ctrl-\.
+        ctrl(KeyCode::Char('5')),
+        ctrl(KeyCode::Char('4')),
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT),
+    ] {
+        let mut app = armed(jump_fleet());
+        let sent = app.record_sends();
+        app.hit(k);
+        assert_eq!(app.mode, Mode::Dashboard, "{k:?}");
+        assert_eq!(app.selected_id, Some(13), "{k:?}");
+        assert_eq!(app.exit_intent, None, "{k:?}");
+        assert!(sent.lock().unwrap().is_empty(), "{k:?}");
+        assert_eq!(app.status, None, "{k:?}");
+    }
+
+    let mut app = jump_fleet();
+    app.mode = Mode::Peek;
+    app.hit(key(KeyCode::Char('\'')));
+    app.hit(key(KeyCode::Esc));
+    assert_eq!(app.mode, Mode::Peek, "disarm returns to Peek, not past it");
+
+    let mut app = armed(jump_fleet());
+    app.hit(ctrl(KeyCode::Char('c')));
+    assert_eq!(app.exit_intent, Some(ExitIntent::Disconnect));
+}
+
+/// Disarm and report a missing target for an unassigned digit or a task
+/// removed after arming.
+#[test]
+fn jump_key_without_a_live_task_reports_it() {
+    let mut app = App::new_local(30, 100);
+    let dir = app.invocation_dir.clone();
+    app.views = (1..=3)
+        .map(|id| view(id, dir.clone(), true, None))
+        .collect();
+    let mut app = armed(app);
+    app.hit(key(KeyCode::Char('7')));
+    assert_eq!(app.mode, Mode::Dashboard);
+    assert_eq!(app.status.as_deref(), Some("no tagged task 7"));
+
+    let mut app = armed(jump_fleet());
+    app.views.retain(|v| v.id != 9);
+    app.hit(key(KeyCode::Char('3')));
+    assert_eq!(app.mode, Mode::Dashboard);
+    assert_eq!(app.focused_id, None);
+    assert_eq!(app.status.as_deref(), Some("no tagged task 3"));
+}
+
+/// Draw the same digit and attach to the same task after reordering or
+/// clearing a tag while armed.
+#[test]
+fn jump_keys_follow_their_tasks_across_a_snapshot() {
+    let mut app = armed(jump_fleet());
+    // Move task 7 to the end of display order and clear its tag.
+    let v = app.views.iter_mut().find(|v| v.id == 7).unwrap();
+    v.cwd = PathBuf::from("/jump/z");
+    v.tagged = false;
+    let frame = painted(&mut app);
+    assert_eq!(frame.matches("1 ✻ true").count(), 1, "{frame:?}");
+    assert_eq!(app.jump_label(7), Some('1'));
+
+    app.hit(key(KeyCode::Char('1')));
+    assert_eq!(app.focused_id, Some(7));
+}
+
+/// Number by the full dashboard order, even in a short terminal. Press a
+/// digit to attach to its assigned task with the row scrolled off screen.
+#[test]
+fn jump_keys_ignore_the_scroll_position() {
+    let mut app = jump_fleet();
+    app.rows = 8; // Allow only four visible list rows with task 13 selected.
+    let mut app = armed(app);
+    assert_eq!(app.jump_ids, vec![7, 8, 9, 10, 11, 12, 1, 2, 3, 4]);
+    let frame = painted(&mut app);
+    assert!(
+        !frame.contains("1 ✻ true"),
+        "slot 1 is off screen: {frame:?}"
+    );
+
+    app.hit(key(KeyCode::Char('1')));
+    assert_eq!(app.focused_id, Some(7));
+}
+
+/// Report `no tagged tasks` and stay unarmed when there are no tags.
+#[test]
+fn arm_jump_without_tags_stays_unarmed() {
+    let mut app = App::new_local(30, 100);
+    let dir = app.invocation_dir.clone();
+    app.views = vec![view(1, dir, false, None)];
+    app.hit(key(KeyCode::Char('\'')));
+    assert_eq!(app.mode, Mode::Dashboard);
+    assert_eq!(app.status.as_deref(), Some("no tagged tasks"));
+}
+
 /// Supported crossterm keys and modifiers map to their wire representation.
 #[test]
 fn key_event_maps_to_semantic_key() {
@@ -2662,13 +2859,13 @@ fn controls_overlay_drops_the_group_headers_before_any_entry() {
     );
 }
 
-/// At 12 rows, show twelve of 21 controls and report nine hidden entries.
+/// At 12 rows, show twelve of 22 controls and report ten hidden entries.
 #[test]
 fn controls_overlay_reports_clipped_entries_on_its_border() {
     let mut app = App::new_local(12, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
-    assert!(f.contains("? esc close · +9 more"), "{f:?}");
+    assert!(f.contains("? esc close · +10 more"), "{f:?}");
     assert!(!f.contains("save session"), "the tail is clipped: {f:?}");
 }
 

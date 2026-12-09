@@ -30,6 +30,7 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `s` | Cycle grouping: by state / by directory / by custom group |
 | `m` | Tag the selected task "in use" (toggles) |
 | `M` | Select the next tagged task in dashboard order, wrapping at the end |
+| `'` | Number the first ten tagged tasks, then press a digit to attach |
 | `]` | Mark the selected task as the [flagship](#the-flagship) (toggles; one at a time) |
 | `Ctrl-]` | Attach to the flagship |
 | `g` | Assign the selected task to a group (through the group picker) |
@@ -143,6 +144,10 @@ Press `m` to toggle the "in use" tag, marked `◆`. In state mode, tagged tasks 
 
 Press `M` to select the next tagged task in dashboard order, wrapping after the last. With no tagged tasks, the selection is unchanged; with one, that task is selected.
 
+Press `'` to number the first ten tagged tasks in dashboard order. Look for `1`–`9`, then `0`, in place of `◆`. For tagged tasks past the tenth, look for `◆` as usual.
+
+Press an unmodified digit to select and attach to its assigned task. Use the assignments from the moment you pressed `'`, even after a reorder or when the target row is off screen. Press `Ctrl-C` to disconnect or any other non-jump key to cancel. If you pressed `'` in peek, cancel to return to peek.
+
 In custom mode only, a new command is assigned the selected task's group, through both `n` and the `@` picker. The destination is shown in the spawn prompt as `❯ dir ▸ group ▸ command`, each segment present only when it applies: the dir segment for a non-default directory, the group segment when a group will be inherited. New tasks are unassigned in state and dir modes. In dir mode, `n` instead opens in the selected task's directory; the `@` picker is unaffected.
 
 #### The flagship
@@ -230,7 +235,7 @@ Bindings are arranged in two columns. At limited height, group headers are omitt
 
 ## Peek
 
-Use peek to view the selected task's live screen (the last screenful) in a centered box over the dashboard. Use `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, `r` to rerun a finished task or start a stopped one, or `Space`, `Esc`, or `q` to close.
+Use peek to view the last screenful of the selected task in a centered box over the dashboard. Press `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, or `r` to rerun a finished task or start a stopped one. Press `Space`, `Esc`, or `q` to close peek. Press `'` to [jump to a tagged task by number](#task-organization).
 
 Read the source of the row's dashboard preview in the footer's `preview:` segment: `floor` (the last non-blank row of the live screen), `marker` (a full-screen program with no usable title), `title` (the child's window title), or `anchor/<rule>` (a recognized agent status, tagged with its matcher). On the alternate screen, expect any current title, normalized when its format is recognized. On the primary screen, expect a retained title only when recognized and normalized by the task's agent adapter; otherwise, expect `floor`. For screen matches, look for rules such as `claude:spinner` or `codex:approval-menu`. For OSC 7501 reports, look for `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, or `osc7501:error`. Give reported status precedence over every screen match; without a message in the report, use preview text from the next qualifying source.
 
