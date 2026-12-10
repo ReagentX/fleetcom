@@ -450,6 +450,7 @@ fn tasks_round_trip() {
                 rule: None,
                 frozen: false,
                 working: false,
+                awaits_user: false,
             },
             started_ago: Some(Duration::from_millis(4200)),
             quiet_ago: Some(Duration::from_millis(700)),
@@ -716,11 +717,12 @@ fn preview_source_and_frozen_round_trip() {
     );
     assert_eq!(decode_event(k, &p), Some(tasks));
 
-    // Encoding omits the process-local matcher rule.
+    // Encoding omits the process-local matcher rule and dialog flag.
     let ruled = Event::Tasks(vec![TaskView {
         preview: Preview {
             source: PreviewSource::Anchor,
             rule: Some("claude-status"),
+            awaits_user: true,
             ..base.preview.clone()
         },
         ..base
@@ -735,6 +737,10 @@ fn preview_source_and_frozen_round_trip() {
         Some(Event::Tasks(v)) => {
             assert_eq!(v[0].preview.source, PreviewSource::Anchor);
             assert_eq!(v[0].preview.rule, None, "rule must stay daemon-side");
+            assert!(
+                !v[0].preview.awaits_user,
+                "awaits_user must stay daemon-side"
+            );
         }
         other => panic!("expected tasks event, got {other:?}"),
     }

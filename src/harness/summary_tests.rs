@@ -132,7 +132,10 @@ fn select_routes_to_the_matching_adapter() {
     assert_eq!(omp.live_preview(&working), None);
     assert_eq!(
         omp.normalize_title("π ⠇ List files in current directory"),
-        Some(("List files in current directory".to_string(), true))
+        Some((
+            "List files in current directory".to_string(),
+            RuleState::Working
+        ))
     );
 }
 
@@ -275,25 +278,27 @@ fn claude_title_frames_canonicalize_to_constant_text() {
     for frame in CLAUDE_SPINNER {
         assert_eq!(
             ClaudeSummary.normalize_title(&format!("{frame} Claude Code")),
-            Some(("Claude Code".to_string(), false)),
+            Some(("Claude Code".to_string(), RuleState::Other)),
             "{frame:?}"
         );
     }
     // 2.1.296 names the session once the first turn starts, with the frame still `✳`.
     assert_eq!(
         ClaudeSummary.normalize_title("✳ Directory listing with ls -la"),
-        Some(("Directory listing with ls -la".to_string(), false))
+        Some((
+            "Directory listing with ls -la".to_string(),
+            RuleState::Other
+        ))
     );
 
-    // Normalize every working frame to the same title and flag.
-    let rendered: std::collections::BTreeSet<Option<(String, bool)>> = ('\u{25D0}'..='\u{25D3}')
-        .map(|frame| ClaudeSummary.normalize_title(&format!("{frame} Run sleep command")))
-        .collect();
-    assert_eq!(
-        rendered,
-        std::collections::BTreeSet::from([Some(("Run sleep command".to_string(), true))]),
-        "quadrant frames must render one string and report working"
-    );
+    // Normalize every working frame to the same title and state.
+    for frame in '\u{25D0}'..='\u{25D3}' {
+        assert_eq!(
+            ClaudeSummary.normalize_title(&format!("{frame} Run sleep command")),
+            Some(("Run sleep command".to_string(), RuleState::Working)),
+            "{frame:?}: quadrant frames must render one string and report working"
+        );
+    }
 
     // Braille frames are the 2.1.209 title animation, which 2.1.296 no longer
     // emits: refuse rather than guess a state.
@@ -740,19 +745,20 @@ fn codex_label_rejects_warning_prose_and_incomplete_footers() {
 }
 
 /// The 0.174.0 title grammar is `[frame ]summary | cwd`: keep the summary,
-/// drop the cwd, set `working` for a frame, and render every frame to the same
-/// string. Return `None` for the bare cwd; fold the blocked blink to one phase.
+/// drop the cwd, report working for a frame, and render every frame to the same
+/// string. Return `None` for the bare cwd; fold the blocked blink to one phase that
+/// awaits the user.
 #[test]
 fn codex_title_grammar_yields_the_summary() {
     let t = |title: &str| CodexSummary.normalize_title(title);
-    let named = Some(("Count to twenty slowly".to_string(), true));
-    let idle = Some(("Count to twenty slowly".to_string(), false));
+    let named = Some(("Count to twenty slowly".to_string(), RuleState::Working));
+    let idle = Some(("Count to twenty slowly".to_string(), RuleState::Other));
 
     // The four title forms of a first turn, in order.
     assert_eq!(t("codex-work"), None, "the cwd basename is not a summary");
     assert_eq!(
         t("⠙ codex-work"),
-        Some(("codex-work".to_string(), true)),
+        Some(("codex-work".to_string(), RuleState::Working)),
         "before the session is named, the frame heads the bare cwd"
     );
     assert_eq!(t("⠙ Count to twenty slowly | codex-work"), named);
@@ -766,7 +772,7 @@ fn codex_title_grammar_yields_the_summary() {
         );
         assert_eq!(
             t(&format!("{frame} fleetcom")),
-            Some(("fleetcom".to_string(), true)),
+            Some(("fleetcom".to_string(), RuleState::Working)),
             "{frame:?}: a frame-led title without a cwd is all summary"
         );
     }
@@ -774,7 +780,7 @@ fn codex_title_grammar_yields_the_summary() {
     // The cwd is split off at the last ` | `; any earlier ` | ` is part of the summary.
     assert_eq!(
         t("⠙ Fix a | b | codex-work"),
-        Some(("Fix a | b".to_string(), true))
+        Some(("Fix a | b".to_string(), RuleState::Working))
     );
 
     // Both blink phases are rendered as the `[ ! ]` phase, with and without a cwd.
@@ -785,7 +791,7 @@ fn codex_title_grammar_yields_the_summary() {
     ] {
         assert_eq!(
             t(title),
-            Some(("[ ! ] Action Required".to_string(), false)),
+            Some(("[ ! ] Action Required".to_string(), RuleState::AwaitsUser)),
             "{title:?}"
         );
     }
@@ -793,7 +799,7 @@ fn codex_title_grammar_yields_the_summary() {
         t("[ . ] Action Required | Count to twenty slowly | codex-work"),
         Some((
             "[ ! ] Action Required | Count to twenty slowly".to_string(),
-            false
+            RuleState::AwaitsUser
         )),
         "the named session's blocked title"
     );
@@ -1398,7 +1404,10 @@ fn grok_title_segments_decode_state_and_status() {
 
     assert_eq!(
         t("Run ls -la list directory file names - grok"),
-        Some(("Run ls -la list directory file names".to_string(), false))
+        Some((
+            "Run ls -la list directory file names".to_string(),
+            RuleState::Other
+        ))
     );
 
     // Exercise every working frame with and without a session name; expect the
@@ -1406,14 +1415,14 @@ fn grok_title_segments_decode_state_and_status() {
     for frame in BRAILLE_FRAMES {
         assert_eq!(
             t(&format!("{frame} - Waiting for response… - grok")),
-            Some(("Waiting for response…".to_string(), true)),
+            Some(("Waiting for response…".to_string(), RuleState::Working)),
             "{frame:?}"
         );
         assert_eq!(
             t(&format!(
                 "{frame} - Thinking - Run ls -la list directory file names - grok"
             )),
-            Some(("Thinking".to_string(), true)),
+            Some(("Thinking".to_string(), RuleState::Working)),
             "{frame:?}"
         );
     }
@@ -1421,16 +1430,19 @@ fn grok_title_segments_decode_state_and_status() {
     // as ordinary working states.
     assert_eq!(
         t("⠼ - Running: verbose|clap|arg\\( - Add verbose flag to main.rs - grok"),
-        Some(("Running: verbose|clap|arg\\(".to_string(), true))
+        Some((
+            "Running: verbose|clap|arg\\(".to_string(),
+            RuleState::Working
+        ))
     );
     assert_eq!(
         t("⠋ - Not responding - grok"),
-        Some(("Not responding".to_string(), true))
+        Some(("Not responding".to_string(), RuleState::Working))
     );
     // For statuses containing ` - `, keep only the first segment.
     assert_eq!(
         t("⠙ - Running: Edit a - b.rs - Add verbose flag to main.rs - grok"),
-        Some(("Running: Edit a".to_string(), true))
+        Some(("Running: Edit a".to_string(), RuleState::Working))
     );
 
     // Identify permission prompts by the prefix; identify plan approval and
@@ -1447,7 +1459,7 @@ fn grok_title_segments_decode_state_and_status() {
     ] {
         assert_eq!(
             t(title),
-            Some((AWAITING_APPROVAL.to_string(), false)),
+            Some((AWAITING_APPROVAL.to_string(), RuleState::AwaitsUser)),
             "{title:?}"
         );
     }
@@ -1470,7 +1482,11 @@ fn grok_title_segments_decode_state_and_status() {
             "Running Write `/Users/fixture/Project…",
         ),
     ] {
-        assert_eq!(t(title), Some((status.to_string(), true)), "{title:?}");
+        assert_eq!(
+            t(title),
+            Some((status.to_string(), RuleState::Working)),
+            "{title:?}"
+        );
     }
 
     // Return `None` for bare, foreign, suffix-less, and empty-status titles.
@@ -1493,14 +1509,14 @@ fn grok_title_segments_decode_state_and_status() {
 fn omp_title_separators_decode_state_and_label() {
     assert_eq!(
         OmpSummary.normalize_title("π > Fix the flaky test"),
-        Some(("Fix the flaky test".to_string(), false))
+        Some(("Fix the flaky test".to_string(), RuleState::Other))
     );
 
     // Normalize every frame of omp 19.4.5's default spinner to the same title and flag.
     for frame in ['⠙', '⠸', '⢰', '⣠', '⣄', '⡆', '⠇', '⠋'] {
         assert_eq!(
             OmpSummary.normalize_title(&format!("π {frame} Fix the flaky test")),
-            Some(("Fix the flaky test".to_string(), true)),
+            Some(("Fix the flaky test".to_string(), RuleState::Working)),
             "{frame:?}"
         );
     }
@@ -1510,7 +1526,7 @@ fn omp_title_separators_decode_state_and_label() {
     for title in ["π ! List files in current directory", "π !"] {
         assert_eq!(
             OmpSummary.normalize_title(title),
-            Some((AWAITING_APPROVAL.to_string(), false)),
+            Some((AWAITING_APPROVAL.to_string(), RuleState::AwaitsUser)),
             "{title:?}"
         );
     }
@@ -1518,7 +1534,7 @@ fn omp_title_separators_decode_state_and_label() {
     // The disabled-state form yields its label.
     assert_eq!(
         OmpSummary.normalize_title("π: Fix the flaky test"),
-        Some(("Fix the flaky test".to_string(), false))
+        Some(("Fix the flaky test".to_string(), RuleState::Other))
     );
 
     // Require `None` for empty idle or disabled labels, frames without labels, and

@@ -373,6 +373,11 @@ pub struct Preview {
     /// title frame. Set to `false` for every other reported status, floors, markers,
     /// verbatim titles, and frozen previews.
     pub working: bool,
+    /// Whether the preview reports a dialog waiting on the user: a reported `blocked`
+    /// status, an approval-menu rule, or a blocked title. `Upgrade` refuses on it; the
+    /// title tier has no rule to carry it. This field is not encoded, so a wire-decoded
+    /// view is always assigned `false`.
+    pub awaits_user: bool,
 }
 
 impl Preview {
@@ -384,6 +389,7 @@ impl Preview {
             rule: None,
             frozen: false,
             working: false,
+            awaits_user: false,
         }
     }
 }
@@ -922,7 +928,8 @@ pub fn encode_event(ev: &Event) -> (u8, Vec<u8>) {
                 insert_opt_str(&mut o, "name", tv.name.as_deref());
                 let _ = o.insert("life", tv.lifecycle.label());
                 let _ = o.insert("preview", tv.preview.text.as_str());
-                // Matcher rules are process-local and omitted from the wire.
+                // Matcher rules and `awaits_user` are process-local and omitted from the
+                // wire.
                 let _ = o.insert("src", tv.preview.source.label());
                 let _ = o.insert("frozen", tv.preview.frozen);
                 // Include `working` on the wire. The dashboard has no `rule` field from
@@ -1018,6 +1025,7 @@ pub fn decode_event(kind: u8, payload: &[u8]) -> Option<Event> {
                                 rule: None,
                                 frozen: tv["frozen"].as_bool()?,
                                 working: tv["working"].as_bool()?,
+                                awaits_user: false,
                             },
                             started_ago: opt_ms(&tv["started_ms"])?,
                             quiet_ago: opt_ms(&tv["quiet_ms"])?,

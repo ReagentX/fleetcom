@@ -131,14 +131,19 @@ fn resolve_agent(
     resume: Option<String>,
 ) -> Result<ManagedLaunch, String> {
     let h = harness::registered(agent).ok_or_else(|| format!("no agent named {agent:?}"))?;
-    let path = env_get(&launch.env, "PATH").unwrap_or_default();
-    let binary =
-        harness::find_on_path(agent, path).ok_or_else(|| format!("{agent} not found on PATH"))?;
+    let binary = locate_agent(agent, launch).ok_or_else(|| format!("{agent} not found on PATH"))?;
     Ok(ManagedLaunch {
         agent: h,
         binary,
         intent: resume.map_or(Intent::Fresh, Intent::Resume),
     })
+}
+
+/// Find `agent` on `launch`'s `PATH`: the file a managed launch would execute now. The one
+/// lookup behind every launch, every `binaries` entry, and `Upgrade`'s last check, so a
+/// stale marker and a refusal always agree with what `r` would start.
+fn locate_agent(agent: &str, launch: &LaunchContext) -> Option<PathBuf> {
+    harness::find_on_path(agent, env_get(&launch.env, "PATH").unwrap_or_default())
 }
 
 /// Whether `t`'s live managed run executed a different file than its agent word resolves
@@ -829,10 +834,9 @@ impl Supervisor {
         self.maybe_write_recovery(now);
     }
 
-    /// Rebuild `binaries` once `binary_refresh` has elapsed: resolve each agent with a live
-    /// managed run on the launch context's `PATH`, exactly as `rerun` would, and identify
-    /// the file. Skip agents with no live run: no file is read for a finished or literal
-    /// fleet.
+    /// Rebuild `binaries` once `binary_refresh` has elapsed: re-resolve each agent with a
+    /// live managed run. Skip agents with no live run: no file is read for a finished or
+    /// literal fleet.
     fn refresh_binaries(&mut self, now: Instant) {
         if self
             .binaries_at
@@ -841,22 +845,29 @@ impl Supervisor {
             return;
         }
         self.binaries_at = Some(now);
-        let path = self.launch.as_ref().and_then(|c| env_get(&c.env, "PATH"));
         let live: std::collections::BTreeSet<&'static str> = self
             .tasks
             .iter()
             .filter(|t| t.process.as_ref().is_some_and(|p| p.finished.is_none()))
             .filter_map(|t| t.harness.map(|h| h.shape().0))
             .collect();
-        self.binaries = live
-            .into_iter()
-            .map(|agent| {
-                let current = path
-                    .and_then(|p| harness::find_on_path(agent, p))
-                    .and_then(|b| BinaryIdentity::of(&b));
-                (agent, current)
-            })
-            .collect();
+        self.binaries.clear();
+        for agent in live {
+            self.resolve_binary(agent);
+        }
+    }
+
+    /// Resolve `agent` on the launch context's `PATH`, exactly as `rerun` would, identify
+    /// the file, and record the identity in `binaries`. `None` when no context is
+    /// installed, the word is not on `PATH`, or the stat failed.
+    fn resolve_binary(&mut self, agent: &'static str) -> Option<BinaryIdentity> {
+        let current = self
+            .launch
+            .as_ref()
+            .and_then(|c| locate_agent(agent, c))
+            .and_then(|b| BinaryIdentity::of(&b));
+        self.binaries.insert(agent, current.clone());
+        current
     }
 
     /// Run a due debounce or cadence pass. Skip empty or unchanged recipes and
@@ -1305,10 +1316,10 @@ impl Supervisor {
 
     /// Move a live, managed, stale run at rest onto the binary its agent word resolves to
     /// now: decide how to relaunch while the process is alive, queue the relaunch, and
-    /// terminate the run. `reap` relaunches it once the exit latches. Refuse, changing
-    /// nothing, for a run that is not stale, that is working or blocked, or whose
-    /// conversation has no known ID: an upgrade is never urgent, and `X` then `r` remain
-    /// the override.
+    /// terminate the run. `reap` relaunches it once the exit latches. Refuse, leaving the
+    /// run as it was, for a run that is not stale against a fresh lookup, that is working
+    /// or blocked, or whose conversation has no known ID: an upgrade is never urgent, and
+    /// `X` then `r` remain the override.
     fn upgrade(&mut self, id: u64) {
         let Some(i) = self.index_of(id) else {
             return self.status(NO_UPGRADE);
@@ -1324,21 +1335,23 @@ impl Supervisor {
             }
         }
         let t = &self.tasks[i];
-        let pending = self.upgrades.get(&id).is_some_and(|u| u.run == t.run);
         let (Some(h), Some(p)) = (t.harness, &t.process) else {
             return self.status(NO_UPGRADE);
         };
+        // Answer a repeat first. Until `reap` relaunches it, the terminated run reads as
+        // finished once its exit latches, or as working on a status it left at SIGTERM;
+        // either refusal would misreport a relaunch that is about to happen.
+        if self.upgrades.get(&id).is_some_and(|u| u.run == t.run) {
+            return self.status("upgrade already in progress");
+        }
         // A run the user is killing is ending, not live: its pending upgrade, if any, was
         // voided by that `X`.
-        if !binary_stale(t, &self.binaries) || (p.terminating() && !pending) {
+        if !binary_stale(t, &self.binaries) || p.terminating() {
             return self.status(NO_UPGRADE);
         }
         let agent = h.shape().0;
         if let Some(state) = p.busy() {
             return self.status(format!("{agent} is {state} · upgrade when it's idle"));
-        }
-        if pending {
-            return self.status("upgrade already in progress");
         }
         let resume = if p.has_conversation() {
             match t.current_resume_id() {
@@ -1348,7 +1361,13 @@ impl Supervisor {
         } else {
             None
         };
-        let run = t.run;
+        let (run, launched) = (t.run, p.binary.clone());
+        // `binaries` can be `binary_refresh` old. With the replacement removed since, the
+        // relaunch would fail after SIGTERM and leave the task dead: confirm it now.
+        let current = self.resolve_binary(agent);
+        if current.is_none() || current == launched {
+            return self.status(NO_UPGRADE);
+        }
         self.upgrades.insert(id, PendingUpgrade { run, resume });
         if let Some(p) = &mut self.tasks[i].process {
             p.terminate();
@@ -1358,7 +1377,7 @@ impl Supervisor {
     /// Relaunch every pending upgrade whose run has exited, and drop those whose task was
     /// removed or rerun since. A run that exited on its own still relaunches: it was at
     /// rest and stale, which is what the user asked to replace. On failure, keep the
-    /// finished row for `r`.
+    /// finished row for `r`, set to resume the conversation the upgrade decided on.
     fn finish_upgrades(&mut self) {
         let tasks = &self.tasks;
         self.upgrades
@@ -1378,10 +1397,21 @@ impl Supervisor {
                 continue;
             };
             let agent = self.tasks[i].harness.map_or("task", |h| h.shape().0);
-            match self.relaunch(i, u.resume) {
+            match self.relaunch(i, u.resume.clone()) {
                 Ok(None) => self.status(format!("upgraded {agent}")),
                 Ok(Some(notice)) => self.status(format!("upgraded {agent}; {notice}")),
-                Err(e) => self.status(format!("upgrade failed: {e}")),
+                Err(e) => {
+                    // Leave `r` the conversation `upgrade` decided on. The exited run's
+                    // registry record is gone (claude deletes it on exit), so
+                    // `current_resume_id` would fall back to the spawn-time pin. The
+                    // capture file still outranks this fallback, but `upgrade` read the
+                    // capture first, so any ID it held then is this one. A fresh intent
+                    // must not erase a known ID.
+                    if let Some(session) = u.resume {
+                        self.tasks[i].resume_id = Some(session);
+                    }
+                    self.status(format!("upgrade failed: {e}"));
+                }
             }
         }
     }

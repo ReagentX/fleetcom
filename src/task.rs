@@ -25,7 +25,6 @@ use rustix::process::{WaitId, WaitIdOptions, waitid};
 use crate::{
     core::{Wake, Waker},
     emulator::{ClipboardStores, Emulator},
-    harness::summary::rule_awaits_user,
     input,
     preview::{PreviewState, ScreenFacts},
     protocol::{Key, Lifecycle, Mods, MouseKind, Preview, ScrollAction, env_get},
@@ -487,19 +486,19 @@ impl Process {
     }
 
     /// What the agent is doing that an upgrade must not interrupt: `"blocked"` while its
-    /// OSC 7501 status, or an approval menu on its screen, waits on the user; `"working"`
-    /// while that status or the dashboard preview reports a turn in progress; else `None`.
-    /// The preview is the one the last tick resolved, so a refusal matches the `●` the
-    /// user sees.
+    /// OSC 7501 status, or an approval menu or blocked title in the dashboard preview,
+    /// waits on the user; `"working"` while that status or the dashboard preview reports
+    /// a turn in progress; else `None`. The preview is the one the last tick resolved, so
+    /// a refusal matches the `●` the user sees.
     pub fn busy(&self) -> Option<&'static str> {
         let reported = self.parser.lock().program_status().map(|s| s.state);
         let shown = self.preview.rendered();
         match reported {
             Some(State::Blocked(_)) => Some("blocked"),
             Some(State::Working) => Some("working"),
-            // An approval menu scraped from the screen is a dialog too, for an agent
-            // that does not report it over OSC 7501.
-            _ if shown.rule.is_some_and(rule_awaits_user) => Some("blocked"),
+            // An approval menu scraped from the screen, or a blocked title, is a dialog
+            // too, for an agent that does not report it over OSC 7501.
+            _ if shown.awaits_user => Some("blocked"),
             _ if shown.working => Some("working"),
             _ => None,
         }

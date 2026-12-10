@@ -7,7 +7,8 @@ use nix::{
 
 use super::*;
 use crate::{
-    protocol::{ClipboardKind, FLEETCOM_RUNTIME_DIR, Key, Lifecycle, Mods, Preview},
+    harness::summary::AWAITING_APPROVAL,
+    protocol::{ClipboardKind, FLEETCOM_RUNTIME_DIR, Key, Lifecycle, Mods, Preview, PreviewSource},
     testutil::{
         Scratch, here, install_fake_notifier, now_ms, read_pid, screen, sh_env, wait_until,
         write_executable,
@@ -2160,12 +2161,14 @@ const STUB_REGISTRY_ID: &str = "11111111-2222-4333-8444-555555555555";
 
 /// Install a fake agent `name` in `bin`, driven by files in `dir`. Each launch appends
 /// its argv to `dir/argv` and registers `STUB_REGISTRY_ID` in the claude registry kept
-/// in `dir` (see `agent_path_ctx`). On SIGTERM it deletes that record and exits 143, as
-/// claude does. It reads `dir/mode` once at start, touches `dir/ready.<pid>` once its
-/// signal handling is set, then:
+/// in `dir` (see `agent_path_ctx`). On SIGTERM it deletes that record, as claude does,
+/// then waits while `dir/hold` exists and exits 143. It reads `dir/mode` once at start,
+/// touches `dir/ready.<pid>` once its signal handling is set, then:
 /// - `working` or `blocked`: reports that OSC 7501 state, then rests;
 /// - `turn`: reports `working`, then `idle` after one line of input, then rests;
 /// - `deaf`: ignores SIGTERM and rests;
+/// - `titles`: sets each line of input as its window title, reporting no OSC 7501 state;
+/// - `alt-titles`: enters the alternate screen, then as `titles`;
 /// - anything else: rests.
 ///
 /// Write it beside the target and rename it over, so every call yields a new inode.
@@ -2181,13 +2184,17 @@ echo "$*" >> "$d/argv"
 rec="$d/claude-home/sessions/$$.json"
 printf '{{"pid":%s,"sessionId":"{STUB_REGISTRY_ID}","cwd":"%s","startedAt":%s,"kind":"interactive"}}' $$ "$d" "$(($(/bin/date +%s) * 1000))" > "$rec"
 mode=$(/bin/cat "$d/mode" 2>/dev/null)
-trap '/bin/rm -f "$rec"; exit 143' TERM
+trap '/bin/rm -f "$rec"; while [ -e "$d/hold" ]; do /bin/sleep 0.01; done; exit 143' TERM
 [ "$mode" = deaf ] && trap '' TERM
 : > "$d/ready.$$"
 case "$mode" in
   working) printf '\033]7501;state=working\007' ;;
   blocked) printf '\033]7501;state=blocked:kind=permission\007' ;;
   turn) printf '\033]7501;state=working\007'; read -r _; printf '\033]7501;state=idle\007' ;;
+  alt-titles) printf '\033[?1049h' ;;
+esac
+case "$mode" in
+  *titles) while read -r t; do printf '\033]0;%s\007' "$t"; done ;;
 esac
 /bin/sleep 30 &
 wait"#,
@@ -2392,7 +2399,8 @@ fn upgrade_refuses_runs_that_are_not_stale_or_not_at_rest() {
 /// Upgrade a stale claude at rest after a turn: terminate it, then relaunch the same row
 /// as the next run on the new binary, resuming the ID read from the live registry before
 /// termination (the stub deletes its record on SIGTERM). Never show the SIGTERM exit,
-/// keep the flagship mark, and refuse a second `U` while the first is pending.
+/// keep the flagship mark, and refuse a second `U` while the first is pending, whether
+/// the terminated run is still exiting or has exited.
 #[test]
 fn upgrade_relaunches_a_resting_agent_in_place_and_resumes_its_conversation() {
     let dir = scratch("upgrade_resume");
@@ -2409,12 +2417,33 @@ fn upgrade_relaunches_a_resting_agent_in_place_and_resumes_its_conversation() {
     stub_mode(&dir, None);
     make_stale(&mut s, &dir, "claude", id);
 
-    // Hold the exit unlatched: no reap between the two requests.
+    // Hold the stub's exit, after its registry record is gone, through the repeat.
+    let hold = dir.join("hold");
+    std::fs::write(&hold, b"").unwrap();
     assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
     assert!(s.tasks[0].process.as_ref().unwrap().terminating());
     assert_eq!(
         upgrade_statuses(&mut s, id),
-        vec!["upgrade already in progress".to_string()]
+        vec!["upgrade already in progress".to_string()],
+        "a repeat while the run is still exiting"
+    );
+    assert!(
+        s.tasks[0].process.as_ref().unwrap().finished.is_none(),
+        "the held stub must still be running"
+    );
+
+    // Release it and latch the exit without a reap: the relaunch is still pending.
+    std::fs::remove_file(&hold).unwrap();
+    let exited = wait_until(Duration::from_secs(5), || {
+        let p = s.tasks[0].process.as_mut().unwrap();
+        let _ = p.poll_exit();
+        p.finished.is_some()
+    });
+    assert!(exited, "the released stub never exited");
+    assert_eq!(
+        upgrade_statuses(&mut s, id),
+        vec!["upgrade already in progress".to_string()],
+        "a repeat after the run exited"
     );
 
     let statuses = tick_until_run(&mut s, id, 1);
@@ -2462,6 +2491,148 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
     assert!(old.is_some() && new.is_some(), "{argv:#?}");
     assert_ne!(old, new, "a fresh relaunch mints a new ID");
     assert!(!argv[1].contains("--resume"), "{argv:#?}");
+}
+
+/// Confirm staleness against a fresh lookup before terminating. When the replacement
+/// is no longer runnable, or the launched file came back, since the last refresh,
+/// refuse: leave the run live and nothing pending, and drop the marker at once.
+#[test]
+fn upgrade_rechecks_the_binary_before_terminating() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("upgrade_recheck");
+    let (mut s, id) = stub_fleet(&dir, "claude", None);
+    let bin = dir.join("bin").join("claude");
+    let launched = dir.join("launched");
+    std::fs::hard_link(&bin, &launched).unwrap();
+    let pid = s.tasks[0].process.as_ref().unwrap().pid();
+
+    let refused = |s: &mut Supervisor, case: &str| {
+        assert_eq!(
+            upgrade_statuses(s, id),
+            vec![NO_UPGRADE.to_string()],
+            "{case}"
+        );
+        assert!(s.upgrades.is_empty(), "{case}: nothing may be pending");
+        let p = s.tasks[0].process.as_ref().unwrap();
+        assert!(
+            p.finished.is_none() && !p.terminating() && p.pid() == pid,
+            "{case}: the run must stay live: finished={:?} terminating={} pid={:?}, launched as {pid:?}; screen: {:#?}",
+            p.finished,
+            p.terminating(),
+            p.pid(),
+            p.screen_lines(),
+        );
+        // No refresh is due: only the recheck can have cleared the marker.
+        assert_eq!(view_of(s, id).upgrade, None, "{case}: the marker must drop");
+    };
+
+    make_stale(&mut s, &dir, "claude", id);
+    s.set_binary_refresh(Duration::from_secs(3600));
+    // Clear the execute bit instead of unlinking; the lookup skips the file either way.
+    // Under load, macOS syspolicyd's asynchronous exec scan of the stub's `/bin/sleep`
+    // can land after an unlink here: it fails to open the main executable and SIGKILLs
+    // the process as a malware rejection, ending the run this test needs live.
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+    refused(&mut s, "replacement no longer executable");
+
+    s.set_binary_refresh(Duration::ZERO);
+    make_stale(&mut s, &dir, "claude", id);
+    s.set_binary_refresh(Duration::from_secs(3600));
+    std::fs::rename(&launched, &bin).unwrap();
+    refused(&mut s, "launched file restored");
+}
+
+/// Keep the decided conversation when the relaunch fails: with the binary gone between
+/// SIGTERM and the exit, the row ends finished, and `r`, once the binary is back, resumes
+/// the ID read from the live registry before termination, not the launch pin.
+#[test]
+fn failed_upgrade_relaunch_leaves_r_the_decided_conversation() {
+    let dir = scratch("upgrade_relaunch_fails");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("turn"));
+    tick_until_preview_of(&mut s, id, "never reported working", |p| p.working);
+    s.apply(Command::Key {
+        id,
+        code: Key::Enter,
+        mods: Mods::default(),
+    });
+    tick_until_preview_of(&mut s, id, "never went idle", |p| !p.working);
+    stub_mode(&dir, None);
+    make_stale(&mut s, &dir, "claude", id);
+
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    // Only `reap` relaunches, and no tick has run since the request.
+    std::fs::remove_file(dir.join("bin").join("claude")).unwrap();
+    let mut statuses = Vec::new();
+    let failed = wait_until(Duration::from_secs(5), || {
+        s.tick();
+        statuses.extend(s.drain().into_iter().filter_map(|e| match e {
+            Event::Status(m) => Some(m),
+            _ => None,
+        }));
+        !statuses.is_empty()
+    });
+    assert!(failed, "the relaunch never ran");
+    assert_eq!(
+        statuses,
+        vec!["upgrade failed: claude not found on PATH".to_string()]
+    );
+    assert!(view_of(&mut s, id).lifecycle.finished());
+    assert_eq!(s.tasks[0].run, 0, "the failed relaunch must leave the row");
+
+    install_agent_stub(&dir, &dir.join("bin"), "claude");
+    s.apply(Command::Restart { id });
+    let argv = stub_argv(&dir, 2);
+    assert_eq!(argv.len(), 2, "{argv:#?}");
+    assert!(argv[0].starts_with("--session-id "), "{argv:#?}");
+    assert!(
+        argv[1].starts_with(&format!("--resume {STUB_REGISTRY_ID} ")),
+        "{argv:#?}"
+    );
+}
+
+/// Refuse a run whose dialog shows only in its window title, with no OSC 7501 record: each
+/// of grok's three blocked titles on its alternate screen, and omp's on the primary.
+#[test]
+fn upgrade_refuses_a_dialog_shown_only_in_the_title() {
+    let set_title = |s: &mut Supervisor, id: u64, title: &str, text: &str| {
+        s.apply(Command::Paste {
+            id,
+            bytes: format!("{title}\n").into_bytes(),
+        });
+        tick_until_preview_of(s, id, &format!("never showed {title:?}"), |p| {
+            p.source == PreviewSource::Title && p.text == text
+        });
+    };
+
+    let dir = scratch("upgrade_refuse_grok_title");
+    let (mut s, id) = stub_fleet(&dir, "grok", Some("alt-titles"));
+    make_stale(&mut s, &dir, "grok", id);
+    for title in [
+        "⚠ Action required - ⠙ - Running Write a.txt… - grok",
+        "⠹ - Running Plan: Exit - grok",
+        "⠼ - Waiting for answers: Do you prefer red or blue?… - grok",
+    ] {
+        // Rest between dialogs so each blocked title is a visible change.
+        set_title(&mut s, id, "Make a file - grok", "Make a file");
+        set_title(&mut s, id, title, AWAITING_APPROVAL);
+        assert_eq!(
+            upgrade_statuses(&mut s, id),
+            vec!["grok is blocked · upgrade when it's idle".to_string()],
+            "{title:?}"
+        );
+        assert!(s.upgrades.is_empty(), "{title:?}: nothing may be pending");
+    }
+
+    let dir = scratch("upgrade_refuse_omp_title");
+    let (mut s, id) = stub_fleet(&dir, "omp", Some("titles"));
+    make_stale(&mut s, &dir, "omp", id);
+    set_title(&mut s, id, "π ! List files", AWAITING_APPROVAL);
+    assert_eq!(
+        upgrade_statuses(&mut s, id),
+        vec!["omp is blocked · upgrade when it's idle".to_string()]
+    );
+    assert!(s.upgrades.is_empty());
+    assert!(!s.tasks[0].process.as_ref().unwrap().terminating());
 }
 
 /// Escalate to SIGKILL after the grace when the agent ignores SIGTERM, then relaunch.

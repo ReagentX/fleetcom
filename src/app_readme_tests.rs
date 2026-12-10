@@ -45,6 +45,7 @@ fn anchor(text: &str, rule: &'static str) -> Preview {
         rule: Some(rule),
         frozen: false,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -64,6 +65,7 @@ fn title(text: &str) -> Preview {
         rule: None,
         frozen: false,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -75,6 +77,7 @@ fn floor(text: &str) -> Preview {
         rule: None,
         frozen: false,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -86,6 +89,7 @@ fn frozen(text: &str) -> Preview {
         rule: None,
         frozen: true,
         working: false,
+        awaits_user: false,
     }
 }
 
