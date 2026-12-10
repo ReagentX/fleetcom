@@ -109,8 +109,8 @@ pub enum Mode {
     Jump {
         from_peek: bool,
     },
-    /// Read-only key-reference overlay.
-    Controls,
+    /// Read-only guide overlay: the key reference and the glyph legend.
+    Guide,
     /// Full-screen, keystrokes forwarded to the focused task's PTY.
     Attached,
     /// The daemon connection dropped; a banner offers reconnect or quit.
@@ -1327,7 +1327,7 @@ impl App {
             Mode::LoadSession => self.on_key_loadsession(k),
             Mode::Peek => self.on_key_peek(k),
             Mode::Jump { from_peek } => self.on_key_jump(k, from_peek),
-            Mode::Controls => self.on_key_controls(k),
+            Mode::Guide => self.on_key_guide(k),
             Mode::Attached => self.on_key_attached(out, k),
             Mode::Disconnected => self.on_key_disconnected(k),
         }
@@ -1346,8 +1346,8 @@ impl App {
     }
 
     fn on_key_dashboard(&mut self, k: KeyEvent) {
-        if is_controls_key(k) {
-            self.mode = Mode::Controls;
+        if is_guide_key(k) {
+            self.mode = Mode::Guide;
             return;
         }
         match k.code {
@@ -1690,9 +1690,9 @@ impl App {
         }
     }
 
-    /// Close the controls overlay on `?`, Esc, or `q`.
-    fn on_key_controls(&mut self, k: KeyEvent) {
-        if is_controls_key(k) || matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+    /// Close the guide on `?`, Esc, or `q`.
+    fn on_key_guide(&mut self, k: KeyEvent) {
+        if is_guide_key(k) || matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
             self.mode = Mode::Dashboard;
         }
     }
@@ -2129,7 +2129,7 @@ fn is_chord_key(k: KeyEvent) -> bool {
 
 /// Recognize either Shift-`/` event: `?`, or `/` with the Shift modifier.
 /// An unmodified `/` remains available to the find palette.
-fn is_controls_key(k: KeyEvent) -> bool {
+fn is_guide_key(k: KeyEvent) -> bool {
     match k.code {
         KeyCode::Char('?') => true,
         KeyCode::Char('/') => k.modifiers.contains(KeyModifiers::SHIFT),

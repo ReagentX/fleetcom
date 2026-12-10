@@ -39,11 +39,11 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `X` | Kill a running task (`TERM`, then `KILL` after 2 s), or remove a finished or stopped one |
 | `w` | Save the current tasks as a session |
 | `o` | Load a saved session or a recovery snapshot (through the [session picker](#the-o-session-picker)) |
-| `?` | Open the [controls overlay](#the--controls-overlay) |
+| `?` | Open the [guide](#the--guide): key reference and glyph legend |
 | `q` (or `Ctrl-C`) | Disconnect from the daemon; under `--foreground`, quit and stop the tasks |
 | `Q` | Quit; kill the tasks and stop the daemon |
 
-![`fleetcom` controls overlay](img/controls.png)
+![`fleetcom` guide](img/guide.png)
 
 ### Status glyphs
 
@@ -53,7 +53,7 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `✻` | Running: producing output, no agent signal |
 | `∙` | Idle: running, but quiet |
 | `✓` | Completed, exit 0 |
-| `✗` | Completed, non-zero exit |
+| `✗` | Failed: completed, non-zero exit |
 | ` ` | Stopped: restored from a [session](sessions.md) and not yet started |
 | `◆` | Tagged "in use" |
 | `⚑` | The [flagship](#the-flagship) |
@@ -130,7 +130,7 @@ Press uppercase `Q` to stop the daemon and terminate each task's process group: 
 
 #### Grouping and tagging
 
-Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold and the rest dim. To its left, read the counts as `N running · N idle · N done`, followed by ` · N stopped` only while at least one stopped task is listed.
+Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold and the rest dim. To its left, read one tally per [status glyph](#status-glyphs) in the order `●`, `✻`, `∙`, `✓`, `✗`, each as `<glyph> <n>`, for example `● 3  ✻ 1  ∙ 27  ✓ 3  ✗ 1`. Each row is counted under the glyph it shows, so an agent working through a quiet spell is counted under `●`, not `∙`. Glyphs with no rows are omitted. Stopped rows have a blank glyph, so their count follows in words as ` · N stopped`, or alone as `N stopped`, only while at least one stopped task is listed. With no tasks, no tallies are shown.
 
 - By state: In use / Running / Idle / Completed. After 10 s without output, a running task is grouped under Idle. Completed tasks are grouped in one section, with exit status marked `✓`/`✗`. Stopped tasks are placed in Completed as well, with a blank glyph and a blank age cell: no process has run under the row, so there is no launch, output, or exit time to measure from.
 - By dir: one section per working directory; the invocation directory first, then the remaining labels sorted without regard to case.
@@ -223,15 +223,15 @@ Press `o` to list saved [sessions](sessions.md), sorted by name ignoring case. U
 
 A recovery row is formatted as `<age> ago · <tasks> task(s) · <label>`: the file's age, its command count, and its stored label (normally `autosaved <timestamp>`). Press `Enter` to load the highlighted snapshot. A load confirmation and reminder to save are displayed in the status line. Press `w` to save the recovered fleet as a named session.
 
-## The `?` controls overlay
+## The `?` guide
 
-Use the two dashboard hints for common actions: `↑↓ select · enter attach · space peek · ? controls` and `❯ n run · @ dir · / find · s sort`. Press `?` for the expanded reference, including dashboard actions and the attached-mode background and flagship chords. With a flagship marked, look for `· Ctrl-] flagship` at the end of the first hint.
+Use the two dashboard hints for common actions: `↑↓ select · enter attach · space peek · ? guide` and `❯ n run · @ dir · / find · s sort`. Press `?` for the expanded reference, including dashboard actions and the attached-mode background and flagship chords. With a flagship marked, look for `· Ctrl-] flagship` at the end of the first hint.
 
 Bindings are grouped by purpose in a centered, non-scrolling box. Press `?`, `Esc`, or `q` to return to the dashboard, or `Ctrl-C` to disconnect. Other keys are ignored.
 
 `?` is Shift-`/`. Both event forms are accepted for this binding: `?`, or `/` with Shift. Press unmodified `/` for the [find palette](#the--find-palette).
 
-Bindings are arranged in two columns. At limited height, group headers are omitted first, then excess entries are clipped and counted as `+N more` on the bottom border. At narrow widths, each row is clipped to the box width.
+Bindings are arranged in two columns. The guide ends with a glyph legend under Glyphs, worded as in [Status glyphs](#status-glyphs). At limited height, group headers are omitted first, then the legend as a whole, then excess key entries are clipped and counted as `+N more` on the bottom border. At narrow widths, each row is clipped to the box width.
 
 ## Peek
 

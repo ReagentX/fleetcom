@@ -60,23 +60,23 @@ Follow these steps from an empty dashboard to a saved fleet. The frames below ar
 Run `fleetcom` to start the daemon and open an empty dashboard:
 
 ```text
-  fleetcom   0 running · 0 idle · 0 done      by state · dir · custom
+  fleetcom      by state · dir · custom
 
   ❯ n run · @ dir · / find · s sort
-  ↑↓ select · enter attach · space peek · ? controls
+  ↑↓ select · enter attach · space peek · ? guide
 ```
 
 Use the hints for common dashboard actions; press `?` for the expanded key reference. Press `n`, enter a command, and press `Enter`. The command is started in its own PTY and listed under Running. Repeat the process for a second command:
 
 ```text
-  fleetcom   2 running · 0 idle · 0 done      by state · dir · custom
+  fleetcom   ✻ 2      by state · dir · custom
 
   Running
   ✻ cargo watch -x test       test result: ok. 42 passed         9s
   ✻ npm run dev               VITE v5.0  ready in 312 ms         4s
 
   ❯ n run · @ dir · / find · s sort
-  ↑↓ select · enter attach · space peek · ? controls
+  ↑↓ select · enter attach · space peek · ? guide
 ```
 
 Each row is `marks · glyph · command · latest output · age`. Age is measured from launch while running, last output once idle, or exit once completed. Press `Space` to peek at the selected task's live screen in a read-only box over the dashboard:
@@ -98,7 +98,7 @@ Press `Enter` to attach to the task. Keystrokes are then forwarded to its PTY, e
 Press `Ctrl-\` to return to the dashboard. Press `m` to tag the selected task "in use," mark it `◆`, and place it in the first section:
 
 ```text
-  fleetcom   2 running · 0 idle · 0 done      by state · dir · custom
+  fleetcom   ✻ 2      by state · dir · custom
 
   In use
 ◆ ✻ cargo watch -x test       test result: ok. 42 passed        1m
@@ -110,7 +110,7 @@ Press `Ctrl-\` to return to the dashboard. Press `m` to tag the selected task "i
 Press `s` to cycle through state, directory, and custom grouping. The active mode is bold in the header. In custom mode, press `g` to assign the selected task to a named group. Named sections are sorted without regard to case, so `API` and `api` are adjacent. They remain separate because group identity is case-sensitive. Unassigned is listed last when at least one task has no group:
 
 ```text
-  fleetcom   2 running · 0 idle · 0 done      by state · dir · custom
+  fleetcom   ✻ 2      by state · dir · custom
 
   api
 ◆ ✻ cargo watch -x test       test result: ok. 42 passed        2m
@@ -124,7 +124,7 @@ In custom mode, a new command is assigned the selected task's group, shown in th
 Press `R` to rename the selected task, starting with its current name. Press `Enter` to save, or `Esc` to cancel. Leave the field empty to display the command again. After naming a task, its name is displayed in dashboard rows and peek titles:
 
 ```text
-  fleetcom   2 running · 0 idle · 0 done      by state · dir · custom
+  fleetcom   ✻ 2      by state · dir · custom
 
   api
 ◆ ✻ api tests                 test result: ok. 42 passed        3m

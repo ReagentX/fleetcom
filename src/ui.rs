@@ -42,7 +42,7 @@ pub fn render(out: &mut impl Write, app: &mut App) -> io::Result<bool> {
         Mode::PickDir => (render_dashboard, Some(render_pickdir)),
         Mode::PickGroup(_) => (render_dashboard, Some(render_pickgroup)),
         Mode::Find => (render_dashboard, Some(render_find)),
-        Mode::Controls => (render_dashboard, Some(render_controls)),
+        Mode::Guide => (render_dashboard, Some(render_guide)),
         Mode::LoadSession => (render_dashboard, Some(render_session_picker)),
         Mode::Spawn if app.spawn_page == SpawnPage::Agent => {
             (render_dashboard, Some(render_agent_page))
@@ -101,22 +101,6 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
 
     queue!(out, Hide, MoveTo(0, 0))?;
 
-    // Tally the lifecycle values pre-computed by the core.
-    let (mut running, mut idle, mut done, mut stopped) = (0u32, 0u32, 0u32, 0u32);
-    for v in &app.views {
-        match v.lifecycle {
-            Lifecycle::Active => running += 1,
-            Lifecycle::Idle => idle += 1,
-            Lifecycle::Ok | Lifecycle::Failed => done += 1,
-            Lifecycle::Stopped => stopped += 1,
-        }
-    }
-    // Show the stopped count only when at least one stopped row is present.
-    let stopped_tag = if stopped > 0 {
-        format!(" · {stopped} stopped")
-    } else {
-        String::new()
-    };
     // List region: rows 2..=list_bottom. Command line and footer sit below.
     // Scroll over section and task rows together to keep the selection visible.
     let list_top = 2u16;
@@ -145,8 +129,7 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
         _ => String::new(),
     };
     // Build and pad the complete header before styling each intensity run.
-    let prefix =
-        format!("  fleetcom   {running} running · {idle} idle · {done} done{stopped_tag}      by ");
+    let prefix = header_prefix(&app.views);
     let suffix = format!("{mode_tag}{scroll_tag}");
     let segs = header_segments(&prefix, app.group_mode, &suffix);
     let plain: String = segs.iter().map(|(t, _)| t.as_str()).collect();
@@ -233,7 +216,7 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
 /// Build the dashboard's bottom key hint. Include `Ctrl-]` only with a
 /// flagship destination; omit the hint when no task is marked.
 fn dashboard_hint(chord: Option<Target>) -> String {
-    let mut hint = String::from("  ↑↓ select · enter attach · space peek · ? controls");
+    let mut hint = String::from("  ↑↓ select · enter attach · space peek · ? guide");
     if let Some(Target::Flagship(_)) = chord {
         hint.push_str(" · Ctrl-] flagship");
     }
@@ -293,6 +276,41 @@ fn prompt_line(dir: Option<&str>, group: Option<&str>) -> String {
         line.push_str(" ▸ ");
     }
     line
+}
+
+/// Header tally order: the row glyphs of live and finished tasks. A stopped
+/// row's glyph is blank, so its count follows these as a word.
+const TALLY_GLYPHS: [&str; 5] = ["●", "✻", "∙", "✓", "✗"];
+
+/// The header up to the grouping strip: the name, then a `<glyph> <n>` tally
+/// per nonzero `TALLY_GLYPHS` bucket, then `N stopped` when any row is stopped.
+/// Bucket live and finished rows by `status_glyph` itself so the header cannot
+/// disagree with the rows: an agent working through a quiet spell is
+/// `Lifecycle::Idle` but drawn `●`.
+fn header_prefix(views: &[TaskView]) -> String {
+    let mut counts = [0usize; TALLY_GLYPHS.len()];
+    let mut stopped = 0usize;
+    for v in views {
+        if v.lifecycle == Lifecycle::Stopped {
+            stopped += 1;
+        } else if let Some(i) = TALLY_GLYPHS.iter().position(|g| *g == status_glyph(v)) {
+            counts[i] += 1;
+        }
+    }
+    let mut tally = TALLY_GLYPHS
+        .iter()
+        .zip(counts)
+        .filter(|&(_, n)| n > 0)
+        .map(|(g, n)| format!("{g} {n}"))
+        .collect::<Vec<_>>()
+        .join("  ");
+    if stopped > 0 {
+        let sep = if tally.is_empty() { "" } else { " · " };
+        tally = format!("{tally}{sep}{stopped} stopped");
+    }
+    // An empty fleet has no tallies: keep one gap between name and strip.
+    let gap = if tally.is_empty() { "" } else { "   " };
+    format!("  fleetcom{gap}{tally}      by ")
 }
 
 /// Split the header into Bold and Dim runs, emphasizing only the active mode.
@@ -555,101 +573,123 @@ fn preview_provenance(p: &Preview) -> String {
     s
 }
 
-/// One controls-overlay entry. Adjacent entries with the same `group` share a
-/// heading in the grouped layout.
-struct Control {
+/// One guide entry. Adjacent entries with the same `group` share a heading in
+/// the grouped layout. In a legend entry, `key` holds a row glyph, not a key.
+struct GuideEntry {
     key: &'static str,
     desc: &'static str,
     group: &'static str,
 }
 
-impl Control {
+impl GuideEntry {
     const fn new(key: &'static str, desc: &'static str, group: &'static str) -> Self {
         Self { key, desc, group }
     }
 }
 
-/// Controls-overlay entries. Place the first half of each group in the left column and
-/// the second half in the right.
-const CONTROLS: [Control; 22] = [
-    Control::new("↑↓ / kj", "move selection", "Navigate"),
-    Control::new("Tab ⇧Tab", "jump section", "Navigate"),
-    Control::new("/", "find a task", "Navigate"),
-    Control::new("M", "next tagged", "Navigate"),
-    Control::new("'", "jump to tagged", "Navigate"),
-    Control::new("enter", "attach", "Act"),
-    Control::new("space", "peek", "Act"),
-    Control::new("r", "rerun finished", "Act"),
-    Control::new("X", "kill or remove", "Act"),
-    Control::new("m", "tag in use", "Organize"),
-    Control::new("]", "flagship", "Organize"),
-    Control::new("g", "assign group", "Organize"),
-    Control::new("R", "rename", "Organize"),
-    Control::new("s", "cycle grouping", "Organize"),
-    Control::new("n", "run here", "Create"),
-    Control::new("@", "run in a dir", "Create"),
-    Control::new("w", "save session", "Session"),
-    Control::new("o", "load session", "Session"),
-    Control::new("q", "detach", "Leave"),
-    Control::new("Q", "quit and kill", "Leave"),
-    Control::new("Ctrl-\\", "background", "Attached"),
-    Control::new("Ctrl-]", "flagship / back", "Attached"),
+/// Group label of the guide's glyph legend.
+const LEGEND_GROUP: &str = "Glyphs";
+
+/// Guide entries: the key reference, then the glyph legend as the trailing
+/// `LEGEND_GROUP` run, so the keys alone are a prefix slice (`guide_keys`).
+/// Place the first half of each group in the left column and the second half
+/// in the right. Word the legend as the "Status glyphs" table in
+/// `docs/commands.md`.
+const GUIDE: &[GuideEntry] = &[
+    GuideEntry::new("↑↓ / kj", "move selection", "Navigate"),
+    GuideEntry::new("Tab ⇧Tab", "jump section", "Navigate"),
+    GuideEntry::new("/", "find a task", "Navigate"),
+    GuideEntry::new("M", "next tagged", "Navigate"),
+    GuideEntry::new("'", "jump to tagged", "Navigate"),
+    GuideEntry::new("enter", "attach", "Act"),
+    GuideEntry::new("space", "peek", "Act"),
+    GuideEntry::new("r", "rerun finished", "Act"),
+    GuideEntry::new("X", "kill or remove", "Act"),
+    GuideEntry::new("m", "tag in use", "Organize"),
+    GuideEntry::new("]", "flagship", "Organize"),
+    GuideEntry::new("g", "assign group", "Organize"),
+    GuideEntry::new("R", "rename", "Organize"),
+    GuideEntry::new("s", "cycle grouping", "Organize"),
+    GuideEntry::new("n", "run here", "Create"),
+    GuideEntry::new("@", "run in a dir", "Create"),
+    GuideEntry::new("w", "save session", "Session"),
+    GuideEntry::new("o", "load session", "Session"),
+    GuideEntry::new("q", "detach", "Leave"),
+    GuideEntry::new("Q", "quit and kill", "Leave"),
+    GuideEntry::new("Ctrl-\\", "background", "Attached"),
+    GuideEntry::new("Ctrl-]", "flagship / back", "Attached"),
+    GuideEntry::new("●", "working", LEGEND_GROUP),
+    GuideEntry::new("✻", "running", LEGEND_GROUP),
+    GuideEntry::new("∙", "idle", LEGEND_GROUP),
+    GuideEntry::new("✓", "exit 0", LEGEND_GROUP),
+    GuideEntry::new("✗", "failed", LEGEND_GROUP),
+    GuideEntry::new("◆", "in use", LEGEND_GROUP),
+    GuideEntry::new("⚑", "flagship", LEGEND_GROUP),
 ];
 
+/// The key entries: `GUIDE` up to its trailing glyph legend.
+fn guide_keys() -> &'static [GuideEntry] {
+    let n = GUIDE
+        .iter()
+        .position(|e| e.group == LEGEND_GROUP)
+        .unwrap_or(GUIDE.len());
+    &GUIDE[..n]
+}
+
 /// Label `q` as quit in foreground mode: in-process tasks are stopped on exit.
-fn control_desc(c: &Control, daemon_backed: bool) -> &'static str {
-    match c.key {
+fn guide_desc(e: &GuideEntry, daemon_backed: bool) -> &'static str {
+    match e.key {
         "q" if !daemon_backed => "quit",
-        _ => c.desc,
+        _ => e.desc,
     }
 }
 
-/// Split `CONTROLS` into its contiguous group runs.
-fn control_groups() -> Vec<&'static [Control]> {
+/// Split `entries` into its contiguous group runs.
+fn guide_groups(entries: &[GuideEntry]) -> Vec<&[GuideEntry]> {
     let mut groups = Vec::new();
     let mut start = 0;
-    for i in 1..=CONTROLS.len() {
-        if i == CONTROLS.len() || CONTROLS[i].group != CONTROLS[start].group {
-            groups.push(&CONTROLS[start..i]);
+    for i in 1..=entries.len() {
+        if i == entries.len() || entries[i].group != entries[start].group {
+            groups.push(&entries[start..i]);
             start = i;
         }
     }
     groups
 }
 
-/// Rows required for group headings and their entries.
-fn grouped_rows() -> usize {
-    control_groups()
+/// Rows required for `entries` with group headings.
+fn grouped_rows(entries: &[GuideEntry]) -> usize {
+    guide_groups(entries)
         .iter()
         .map(|g| 1 + g.len().div_ceil(2))
         .sum()
 }
 
-/// Rows required for the complete two-column table without headings.
-fn flat_rows() -> usize {
-    CONTROLS.len().div_ceil(2)
+/// Rows required for `entries` in two columns without headings.
+fn flat_rows(entries: &[GuideEntry]) -> usize {
+    entries.len().div_ceil(2)
 }
 
-/// Render the centered key reference, dropping headings before entries when
-/// height is constrained.
-fn render_controls(out: &mut impl Write, app: &App) -> io::Result<()> {
-    let cols = app.cols as usize;
-    let rows = app.rows as usize;
+/// Body rows available to the guide on a `rows`-tall terminal. Reserve four
+/// rows for dashboard context when space permits, and at least three rows for
+/// both borders and one entry row.
+fn guide_body_height(rows: usize) -> usize {
+    rows.saturating_sub(4).max(3) - 2
+}
 
-    // Use stored descriptions so foreground's shorter `q` label does not resize
-    // the box.
-    let key_w = CONTROLS.iter().map(|c| c.key.width()).max().unwrap_or(0);
-    let desc_w = CONTROLS.iter().map(|c| c.desc.width()).max().unwrap_or(0);
+/// The guide body for `body_h` rows, and the count of keys clipped from it.
+/// Degrade in order: everything grouped, everything flat, keys grouped, keys
+/// flat, then keys clipped from the end. The legend drops whole rather than
+/// clip, so a clipped body never holds part of it.
+fn guide_body(body_h: usize, daemon_backed: bool) -> (Vec<String>, usize) {
+    // Measure the whole table with stored descriptions, so neither the dropped
+    // legend nor foreground's shorter `q` label moves the columns.
+    let key_w = GUIDE.iter().map(|e| e.key.width()).max().unwrap_or(0);
+    let desc_w = GUIDE.iter().map(|e| e.desc.width()).max().unwrap_or(0);
     let cell_w = key_w + 2 + desc_w;
-    let cell = |c: &Control| {
-        format!(
-            "{}  {}",
-            pad(c.key, key_w),
-            control_desc(c, app.daemon_backed)
-        )
-    };
+    let cell = |e: &GuideEntry| format!("{}  {}", pad(e.key, key_w), guide_desc(e, daemon_backed));
     // Use a fixed left-cell width to align the right column across groups.
-    let two_col = |run: &[Control]| -> Vec<String> {
+    let two_col = |run: &[GuideEntry]| -> Vec<String> {
         let h = run.len().div_ceil(2);
         (0..h)
             .map(|i| match run.get(h + i) {
@@ -658,27 +698,37 @@ fn render_controls(out: &mut impl Write, app: &App) -> io::Result<()> {
             })
             .collect()
     };
-
-    // Reserve four rows for dashboard context when space permits. Reserve at least
-    // three rows for both borders and one entry row.
-    let avail = rows.saturating_sub(4).max(3);
-    let body_h = avail - 2;
-    let mut hidden = 0;
-    let body: Vec<String> = if grouped_rows() <= body_h {
-        control_groups()
-            .into_iter()
-            .flat_map(|g| {
-                let header = std::iter::once(format!("  {}", g[0].group));
-                header.chain(two_col(g).into_iter().map(|r| format!("  {r}")))
-            })
-            .collect()
-    } else if flat_rows() <= body_h {
-        two_col(&CONTROLS)
-    } else {
-        let shown = (body_h * 2).min(CONTROLS.len());
-        hidden = CONTROLS.len() - shown;
-        two_col(&CONTROLS[..shown])
+    // Grouped when every heading fits, else flat when every entry fits.
+    let layout = |entries: &[GuideEntry]| -> Option<Vec<String>> {
+        if grouped_rows(entries) <= body_h {
+            let body = guide_groups(entries)
+                .into_iter()
+                .flat_map(|g| {
+                    let header = std::iter::once(format!("  {}", g[0].group));
+                    header.chain(two_col(g).into_iter().map(|r| format!("  {r}")))
+                })
+                .collect();
+            Some(body)
+        } else if flat_rows(entries) <= body_h {
+            Some(two_col(entries))
+        } else {
+            None
+        }
     };
+
+    let keys = guide_keys();
+    if let Some(body) = layout(GUIDE).or_else(|| layout(keys)) {
+        return (body, 0);
+    }
+    let shown = (body_h * 2).min(keys.len());
+    (two_col(&keys[..shown]), keys.len() - shown)
+}
+
+/// Render the centered guide: the key reference, then the glyph legend.
+fn render_guide(out: &mut impl Write, app: &App) -> io::Result<()> {
+    let cols = app.cols as usize;
+    let body_h = guide_body_height(app.rows as usize);
+    let (body, hidden) = guide_body(body_h, app.daemon_backed);
 
     // Add two borders and one trailing padding column. Reserve at least four columns
     // for a valid border; clip rows at narrow widths instead of reflowing.
@@ -698,7 +748,7 @@ fn render_controls(out: &mut impl Write, app: &App) -> io::Result<()> {
         &Overlay {
             bw,
             bh,
-            label: "controls",
+            label: "guide",
             body: &body,
             footer: &format!(" ? esc close{more} "),
         },
@@ -1467,22 +1517,170 @@ mod tests {
     /// Every entry is non-empty, no key is duplicated, and each group label is
     /// one contiguous run (the renderer prints a header per run).
     #[test]
-    fn control_table_is_unique_and_partitioned_by_group() {
+    fn guide_table_is_unique_and_partitioned_by_group() {
         let mut keys: Vec<&str> = Vec::new();
-        for c in &CONTROLS {
-            assert!(!c.key.is_empty(), "empty key beside {:?}", c.desc);
-            assert!(!c.desc.is_empty(), "empty description beside {}", c.key);
-            assert!(!keys.contains(&c.key), "duplicate key {}", c.key);
-            keys.push(c.key);
+        for e in GUIDE {
+            assert!(!e.key.is_empty(), "empty key beside {:?}", e.desc);
+            assert!(!e.desc.is_empty(), "empty description beside {}", e.key);
+            assert!(!keys.contains(&e.key), "duplicate key {}", e.key);
+            keys.push(e.key);
         }
-        let groups = control_groups();
+        let groups = guide_groups(GUIDE);
         let mut labels: Vec<&str> = groups.iter().map(|g| g[0].group).collect();
         let total: usize = groups.iter().map(|g| g.len()).sum();
-        assert_eq!(total, CONTROLS.len(), "the runs must cover the table");
+        assert_eq!(total, GUIDE.len(), "the runs must cover the table");
         labels.sort_unstable();
         let distinct = labels.len();
         labels.dedup();
         assert_eq!(labels.len(), distinct, "a group must be one contiguous run");
+        // `guide_keys` slices at the legend's first entry, so the legend must
+        // be the final run for the keys to be everything before it.
+        assert_eq!(groups.last().unwrap()[0].group, LEGEND_GROUP);
+    }
+
+    /// Legend glyphs follow the header's tally order, then the two row marks,
+    /// and every glyph `status_glyph` draws, except the blank stopped one, is a
+    /// tally glyph: one vocabulary across rows, header, and legend.
+    #[test]
+    fn guide_legend_names_the_row_glyphs_in_tally_order() {
+        let legend: Vec<&str> = GUIDE[guide_keys().len()..].iter().map(|e| e.key).collect();
+        let mut want: Vec<&str> = TALLY_GLYPHS.to_vec();
+        want.extend(["◆", "⚑"]);
+        assert_eq!(legend, want);
+
+        let lifecycles = [
+            Lifecycle::Active,
+            Lifecycle::Idle,
+            Lifecycle::Ok,
+            Lifecycle::Failed,
+            Lifecycle::Stopped,
+        ];
+        for lifecycle in lifecycles {
+            for working in [false, true] {
+                let mut v = timed_view(lifecycle, None, None);
+                v.preview.working = working;
+                let glyph = status_glyph(&v);
+                if lifecycle == Lifecycle::Stopped {
+                    assert_eq!(glyph, " ");
+                } else {
+                    assert!(TALLY_GLYPHS.contains(&glyph), "{lifecycle:?}: {glyph:?}");
+                }
+            }
+        }
+    }
+
+    /// Terminal height whose guide body holds exactly `body_h` rows.
+    fn rows_for(body_h: usize) -> usize {
+        let rows = body_h + 6;
+        assert_eq!(guide_body_height(rows), body_h);
+        rows
+    }
+
+    /// Degrade the guide by height: headings go first, then the legend as a
+    /// whole, then keys from the end, counted in `+N more`.
+    #[test]
+    fn guide_drops_headings_then_the_legend_then_clips_keys() {
+        let keys = guide_keys();
+        let has_legend = |body: &[String]| body.iter().any(|l| l.contains("exit 0"));
+        // Match the padded cell: `]`'s "flagship" is also a substring of
+        // `Ctrl-]`'s "flagship / back" and of the legend's `⚑` entry.
+        let key_w = GUIDE.iter().map(|e| e.key.width()).max().unwrap();
+        let has_key = |body: &[String], e: &GuideEntry| {
+            let cell = format!("{}  {}", pad(e.key, key_w), e.desc);
+            body.iter().any(|l| l.contains(&cell))
+        };
+        // The heights below only separate the regimes in this order.
+        assert!(grouped_rows(GUIDE) > flat_rows(GUIDE));
+        assert!(flat_rows(GUIDE) > flat_rows(keys));
+
+        // Tall: everything, grouped under headings ending with the legend's.
+        let rows = rows_for(grouped_rows(GUIDE));
+        let (body, hidden) = guide_body(guide_body_height(rows), true);
+        assert_eq!(hidden, 0);
+        assert!(body.iter().any(|l| l.trim() == LEGEND_GROUP), "{body:#?}");
+        assert!(body.iter().any(|l| l.trim() == "Navigate"), "{body:#?}");
+        assert!(has_legend(&body), "{body:#?}");
+
+        // Medium: everything, flat.
+        let rows = rows_for(flat_rows(GUIDE));
+        let (body, hidden) = guide_body(guide_body_height(rows), true);
+        assert_eq!(hidden, 0);
+        assert_eq!(body.len(), flat_rows(GUIDE));
+        assert!(!body.iter().any(|l| l.trim() == LEGEND_GROUP), "{body:#?}");
+        assert!(has_legend(&body), "{body:#?}");
+
+        // Smaller: the legend drops whole while every key stays.
+        let rows = rows_for(flat_rows(GUIDE) - 1);
+        let (body, hidden) = guide_body(guide_body_height(rows), true);
+        assert_eq!(hidden, 0);
+        assert!(!has_legend(&body), "{body:#?}");
+        assert!(!body.iter().any(|l| l.contains('●')), "{body:#?}");
+        for e in keys {
+            assert!(has_key(&body, e), "{} missing: {body:#?}", e.key);
+        }
+
+        // Smallest: keys clip from the end; `hidden` counts keys only.
+        let body_h = flat_rows(keys) - 1;
+        let rows = rows_for(body_h);
+        let (body, hidden) = guide_body(guide_body_height(rows), true);
+        assert_eq!(body.len(), body_h);
+        assert_eq!(hidden, keys.len() - 2 * body_h);
+        assert!(!has_legend(&body), "{body:#?}");
+        let (shown, clipped) = keys.split_at(keys.len() - hidden);
+        assert!(shown.iter().all(|e| has_key(&body, e)), "{body:#?}");
+        assert!(!clipped.iter().any(|e| has_key(&body, e)), "{body:#?}");
+    }
+
+    /// Tally rows by the glyph `status_glyph` draws, in glyph order, omitting
+    /// empty buckets; print stopped rows last as a word.
+    #[test]
+    fn header_prefix_tallies_the_row_glyphs() {
+        let row = |lifecycle, working| {
+            let mut v = timed_view(lifecycle, None, None);
+            v.preview.working = working;
+            v
+        };
+        let strip = |views: &[TaskView]| -> String {
+            let p = header_prefix(views);
+            let p = p.strip_prefix("  fleetcom").unwrap();
+            p.strip_suffix("      by ").unwrap().to_string()
+        };
+
+        // Empty fleet: no tallies, one gap between the name and the strip.
+        assert_eq!(header_prefix(&[]), "  fleetcom      by ");
+
+        // A working agent in a quiet spell is `Idle` but drawn and counted `●`.
+        let quiet_agent = row(Lifecycle::Idle, true);
+        assert_eq!(status_glyph(&quiet_agent), "●");
+        assert_eq!(strip(std::slice::from_ref(&quiet_agent)), "   ● 1");
+
+        // Every bucket, out of order: glyph order, `✓` and `✗` apart.
+        let all = [
+            row(Lifecycle::Failed, false),
+            row(Lifecycle::Ok, false),
+            row(Lifecycle::Ok, false),
+            row(Lifecycle::Idle, false),
+            row(Lifecycle::Active, false),
+            row(Lifecycle::Active, true),
+            quiet_agent.clone(),
+            row(Lifecycle::Stopped, false),
+        ];
+        assert_eq!(strip(&all), "   ● 2  ✻ 1  ∙ 1  ✓ 2  ✗ 1 · 1 stopped");
+        assert_eq!(
+            header_prefix(&all),
+            "  fleetcom   ● 2  ✻ 1  ∙ 1  ✓ 2  ✗ 1 · 1 stopped      by "
+        );
+
+        // Zero buckets are omitted.
+        let sparse = [row(Lifecycle::Failed, false), row(Lifecycle::Active, false)];
+        assert_eq!(strip(&sparse), "   ✻ 1  ✗ 1");
+
+        // Stopped alone, with no separator.
+        let stopped = [
+            row(Lifecycle::Stopped, false),
+            row(Lifecycle::Stopped, false),
+        ];
+        assert_eq!(strip(&stopped), "   2 stopped");
     }
 
     /// Overlay borders remain column-exact for wide and overlong labels.
@@ -1638,7 +1836,7 @@ mod tests {
     /// Show the dashboard chord hint only with a flagship destination.
     #[test]
     fn dashboard_hint_names_the_chord_only_for_a_flagship() {
-        let base = "  ↑↓ select · enter attach · space peek · ? controls";
+        let base = "  ↑↓ select · enter attach · space peek · ? guide";
         assert_eq!(dashboard_hint(None), base);
         assert_eq!(
             dashboard_hint(Some(Target::Flagship(3))),
@@ -1699,20 +1897,20 @@ mod tests {
 
     /// List `'` immediately after `M` under Navigate.
     #[test]
-    fn controls_list_the_jump_key_after_next_tagged() {
-        let keys: Vec<&str> = CONTROLS.iter().map(|c| c.key).collect();
+    fn guide_lists_the_jump_key_after_next_tagged() {
+        let keys: Vec<&str> = GUIDE.iter().map(|e| e.key).collect();
         let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
         assert_eq!(at("'"), at("M") + 1);
-        assert_eq!(CONTROLS[at("'")].group, "Navigate");
+        assert_eq!(GUIDE[at("'")].group, "Navigate");
     }
 
-    /// List both flagship keys in the controls overlay under their respective groups.
+    /// List both flagship keys in the guide under their respective groups.
     #[test]
-    fn controls_list_the_flagship_keys_in_their_groups() {
-        let group_of = |key: &str| CONTROLS.iter().find(|c| c.key == key).map(|c| c.group);
+    fn guide_lists_the_flagship_keys_in_their_groups() {
+        let group_of = |key: &str| GUIDE.iter().find(|e| e.key == key).map(|e| e.group);
         assert_eq!(group_of("]"), Some("Organize"));
         assert_eq!(group_of("Ctrl-]"), Some("Attached"));
-        let keys: Vec<&str> = CONTROLS.iter().map(|c| c.key).collect();
+        let keys: Vec<&str> = GUIDE.iter().map(|e| e.key).collect();
         let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
         assert_eq!(at("]"), at("m") + 1);
         assert_eq!(at("Ctrl-]"), at("Ctrl-\\") + 1);

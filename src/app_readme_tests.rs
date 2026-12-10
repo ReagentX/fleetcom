@@ -659,11 +659,11 @@ fn write_readme_screenshot_fixtures() {
     app.selected_id = Some(4);
     std::fs::write(out_dir.join("groups.ansi"), frame(&mut app)).unwrap();
 
-    // Controls overlay on the directory-grouped fixture.
+    // Guide on the directory-grouped fixture.
     let mut app = fixture_app(&dirs, GroupMode::Dir, live_fleet(&dirs));
     app.selected_id = Some(4);
-    app.mode = Mode::Controls;
-    std::fs::write(out_dir.join("controls.ansi"), frame(&mut app)).unwrap();
+    app.mode = Mode::Guide;
+    std::fs::write(out_dir.join("guide.ansi"), frame(&mut app)).unwrap();
 
     // Agent page over the directory-grouped fixture: `n`, then Tab, with every
     // supported agent installed and the first row highlighted. The selected

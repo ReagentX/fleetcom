@@ -81,7 +81,7 @@ Use the two dashboard hints for common actions; press `?` for the expanded key r
 
 ```text
   ❯ n run · @ dir · / find · s sort
-  ↑↓ select · enter attach · space peek · ? controls
+  ↑↓ select · enter attach · space peek · ? guide
 ```
 
 ### Attached
