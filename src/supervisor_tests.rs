@@ -2036,6 +2036,123 @@ fn spawn_agent_admits_a_managed_task() {
     );
 }
 
+/// Launch context whose `PATH` is `bin` alone, with capture assets and the claude registry
+/// kept inside `dir`.
+fn agent_path_ctx(dir: &Path, bin: &Path) -> LaunchContext {
+    LaunchContext {
+        env: vec![
+            ("PATH".into(), bin.as_os_str().to_os_string()),
+            (
+                FLEETCOM_RUNTIME_DIR.into(),
+                dir.join("run").into_os_string(),
+            ),
+            (
+                "CLAUDE_CONFIG_DIR".into(),
+                dir.join("claude-home").into_os_string(),
+            ),
+        ],
+        cwd: dir.to_path_buf(),
+    }
+}
+
+/// Install a fake `claude` in `bin` that runs until signalled. Write it beside the target
+/// and rename it over, as an installer swaps a file in: every call yields a new inode.
+fn install_resident_claude(bin: &Path) {
+    std::fs::create_dir_all(bin).unwrap();
+    let staged = bin.join(".claude.staged");
+    write_executable(&staged, "exec /bin/sleep 30");
+    std::fs::rename(&staged, bin.join("claude")).unwrap();
+}
+
+/// Launch a managed `claude` in `cwd` and return its id.
+fn spawn_claude(s: &mut Supervisor, cwd: &Path) -> u64 {
+    s.apply(Command::SpawnAgent {
+        agent: "claude".into(),
+        cwd: cwd.to_path_buf(),
+        group: None,
+    });
+    spawned_id(s)
+}
+
+/// Tick once and return each task's `upgrade` text, keyed by id.
+fn upgrades(s: &mut Supervisor) -> BTreeMap<u64, Option<String>> {
+    snapshot(s).into_iter().map(|t| (t.id, t.upgrade)).collect()
+}
+
+/// Report `upgrade available` on a live managed run once its agent's `PATH` binary is
+/// replaced, and stop once no binary is found. Never report it for a literal task, even
+/// one typed as the agent's word and running the same file, nor for a finished or
+/// stopped managed task: `r` resolves the binary anew.
+#[test]
+fn upgrade_marks_only_live_managed_runs_whose_binary_changed() {
+    let dir = scratch("upgrade_detect");
+    let bin = dir.join("bin");
+    install_resident_claude(&bin);
+    let mut s = sup_ctx(agent_path_ctx(&dir, &bin));
+    s.set_binary_refresh(Duration::ZERO);
+
+    let live = spawn_claude(&mut s, &dir);
+    let done = spawn_claude(&mut s, &dir);
+    spawn(&mut s, "claude", dir.to_path_buf());
+    let typed = spawned_id(&mut s);
+    let stopped = s.next_id;
+    let parked = Task::stopped(
+        stopped,
+        "claude".into(),
+        dir.to_path_buf(),
+        harness::registered("claude"),
+        None,
+    );
+    s.enroll(parked, None, None);
+    s.apply(Command::Kill { id: done });
+    wait_for_lifecycle(&mut s, done, Lifecycle::finished);
+
+    let none = |ids: &[u64]| -> BTreeMap<u64, Option<String>> {
+        ids.iter().map(|&id| (id, None)).collect()
+    };
+    let all = [live, done, typed, stopped];
+    assert_eq!(upgrades(&mut s), none(&all), "nothing changed on disk yet");
+
+    install_resident_claude(&bin);
+    let mut want = none(&all);
+    want.insert(live, Some(UPGRADE_AVAILABLE.into()));
+    assert_eq!(upgrades(&mut s), want, "only the live managed run is stale");
+
+    std::fs::remove_file(bin.join("claude")).unwrap();
+    assert_eq!(
+        upgrades(&mut s),
+        none(&all),
+        "with no binary on PATH, nothing is known to be newer"
+    );
+}
+
+/// Keep the cached identity at least as fresh as the newest launch: a run started after
+/// an upgrade but before the next refresh is current, and the run before it is stale at
+/// once. A new launch context re-resolves before the next snapshot.
+#[test]
+fn upgrade_cache_follows_launches_and_context_changes() {
+    let dir = scratch("upgrade_cache");
+    let (bin, other) = (dir.join("bin"), dir.join("other"));
+    install_resident_claude(&bin);
+    install_resident_claude(&other);
+    // The production interval: these assertions run well inside one refresh.
+    let mut s = sup_ctx(agent_path_ctx(&dir, &bin));
+
+    let old = spawn_claude(&mut s, &dir);
+    assert_eq!(view_of(&mut s, old).upgrade, None);
+    install_resident_claude(&bin);
+    let new = spawn_claude(&mut s, &dir);
+    let got = upgrades(&mut s);
+    assert_eq!(got[&old].as_deref(), Some(UPGRADE_AVAILABLE));
+    assert_eq!(got[&new], None, "a launch after the upgrade is current");
+
+    // `rerun` would now resolve `other/claude`, which neither run executed.
+    s.set_launch_context(agent_path_ctx(&dir, &other));
+    let got = upgrades(&mut s);
+    assert_eq!(got[&old].as_deref(), Some(UPGRADE_AVAILABLE));
+    assert_eq!(got[&new].as_deref(), Some(UPGRADE_AVAILABLE));
+}
+
 /// Tick once and return the flagship ids from the snapshot.
 fn flagship_ids(s: &mut Supervisor) -> Vec<u64> {
     snapshot(s)

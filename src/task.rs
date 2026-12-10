@@ -121,6 +121,9 @@ pub struct Process {
     pub harness_home: Option<PathBuf>,
     /// Capture path allocated for this run.
     pub capture_file: Option<PathBuf>,
+    /// The file a managed run executed, identified at launch. `None` for a literal run, or
+    /// when the identity could not be read; such a run is never reported stale.
+    pub binary: Option<crate::harness::BinaryIdentity>,
     /// Dashboard-preview resolution state for this run. Reset on rerun by
     /// replacing the whole `Process`.
     preview: PreviewState,
@@ -454,6 +457,7 @@ impl Process {
             handle: Some(handle),
             harness_home: None,
             capture_file: None,
+            binary: None,
             preview: PreviewState::new(),
             spawned_at: SystemTime::now(),
             exit_code: None,

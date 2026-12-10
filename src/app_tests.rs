@@ -241,6 +241,7 @@ fn view(id: u64, cwd: PathBuf, tagged: bool, group: Option<&str>) -> TaskView {
         group: group.map(str::to_string),
         name: None,
         lifecycle: Lifecycle::Active,
+        upgrade: None,
         preview: Preview::floor(String::new()),
         started_ago: Some(Duration::ZERO),
         quiet_ago: Some(Duration::ZERO),

@@ -24,7 +24,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::Read,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -178,6 +178,38 @@ pub fn find_on_path(program: &str, path: &OsStr) -> Option<PathBuf> {
 /// Whether `path` is a regular file with any execute bit, following symlinks.
 fn executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// The file a binary path resolves to, identified well enough to tell two installs apart.
+/// Canonicalize because agent `PATH` entries are symlinks into per-version locations, and
+/// a stale claude rewrites its own link with an unchanged target: the link's own mtime
+/// is meaningless. Keep the stat fields because an installer that overwrites in place keeps
+/// the path but changes the inode, the mtime, or the length. Compare whole values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryIdentity {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
+}
+
+impl BinaryIdentity {
+    /// Resolve `path` through every symlink and stat the final file. Return `None` on any
+    /// I/O error, including a missing file or a dangling link.
+    pub fn of(path: &Path) -> Option<Self> {
+        let path = fs::canonicalize(path).ok()?;
+        let m = fs::metadata(&path).ok()?;
+        Some(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            len: m.len(),
+            path,
+        })
+    }
 }
 
 /// Select a display-only summary adapter by the basename of the command's first
@@ -504,6 +536,51 @@ mod tests {
             Some(b.join("claude")),
             "the absolute component behind them still resolves"
         );
+    }
+
+    /// Identify the final file behind any symlink chain, and tell apart every way an
+    /// install can replace it: a retargeted link, a rename over the target, and an
+    /// in-place rewrite. A missing or dangling path has no identity.
+    #[test]
+    fn binary_identity_tracks_the_resolved_file() {
+        use crate::testutil::{temp, write_executable};
+        use std::os::unix::fs::symlink;
+        let dir = temp("binary_identity");
+        let (v1, v2) = (dir.join("v1"), dir.join("v2"));
+        write_executable(&v1, "echo one");
+        write_executable(&v2, "echo two");
+        let id = |p: &Path| BinaryIdentity::of(p).expect("an existing file has an identity");
+
+        assert_eq!(id(&v1), id(&v1), "the same file");
+        assert_ne!(id(&v1), id(&v2), "a different file");
+
+        // Two links deep, as codex's `bin/codex` → `current/…` → `releases/<v>/…`.
+        let (link, outer) = (dir.join("link"), dir.join("outer"));
+        symlink(&v1, &link).unwrap();
+        symlink(&link, &outer).unwrap();
+        assert_eq!(id(&outer), id(&v1), "a chain resolves to its final file");
+
+        // Retarget the inner link by rename, as an installer swaps a link in.
+        let staged = dir.join("staged");
+        symlink(&v2, &staged).unwrap();
+        fs::rename(&staged, &link).unwrap();
+        assert_eq!(id(&outer), id(&v2), "a retargeted link");
+
+        // Rename a new file over the target: same path, new inode.
+        let before = id(&v2);
+        let fresh = dir.join("fresh");
+        write_executable(&fresh, "echo two");
+        fs::rename(&fresh, &v2).unwrap();
+        assert_ne!(id(&v2), before, "a file renamed over the target");
+
+        // Rewrite in place: same path and inode, new length.
+        let before = id(&v2);
+        write_executable(&v2, "echo two, rewritten");
+        assert_ne!(id(&v2), before, "the same path rewritten");
+
+        assert_eq!(BinaryIdentity::of(&dir.join("missing")), None);
+        fs::remove_file(&v2).unwrap();
+        assert_eq!(BinaryIdentity::of(&outer), None, "a dangling chain");
     }
 
     /// List only registered words, in registry order, regardless of `PATH` order. Return an

@@ -16,7 +16,7 @@ use std::{
 
 use crate::{
     core::{Wake, Waker},
-    harness::{self, Harness, Intent, assets},
+    harness::{self, BinaryIdentity, Harness, Intent, assets},
     path,
     protocol::{
         Command, Event, FLEETCOM_RUNTIME_DIR, LaunchContext, Lifecycle, ScreenView, ScrollAction,
@@ -141,6 +141,22 @@ fn resolve_agent(
     })
 }
 
+/// Whether `t`'s live managed run executed a different file than its agent word resolves
+/// to now, per `current`. Unknown on either side means not stale: a missing marker costs
+/// nothing, a wrong one trains the user to ignore it. A finished or stopped row is never
+/// stale because `r` resolves the binary anew.
+fn binary_stale(t: &Task, current: &BTreeMap<&'static str, Option<BinaryIdentity>>) -> bool {
+    let (Some(h), Some(p)) = (t.harness, &t.process) else {
+        return false;
+    };
+    let now = current.get(h.shape().0).and_then(Option::as_ref);
+    p.finished.is_none()
+        && p.binary
+            .as_ref()
+            .zip(now)
+            .is_some_and(|(then, now)| then != now)
+}
+
 /// Environment variable overriding per-task terminal history depth.
 pub const FLEETCOM_SCROLLBACK: &str = "FLEETCOM_SCROLLBACK";
 
@@ -187,6 +203,14 @@ const RECOVERY_DEBOUNCE: Duration = Duration::from_secs(2);
 /// Interval for detecting stored-command changes that occur without a recipe
 /// mutation, such as a newly captured agent resume ID.
 const RECOVERY_CADENCE: Duration = Duration::from_secs(60);
+
+/// Minimum interval between re-resolving each running agent's `PATH` binary: one lookup
+/// and one stat per agent per interval, not per tick or per task, and an upgrade is still
+/// shown within seconds.
+const BINARY_REFRESH: Duration = Duration::from_secs(5);
+
+/// `TaskView::upgrade` text for a run whose agent binary changed on disk since launch.
+const UPGRADE_AVAILABLE: &str = "upgrade available";
 
 /// Maximum stored label length in Unicode scalar values after normalization,
 /// shared by group and display-name assignments.
@@ -343,6 +367,16 @@ pub struct Supervisor {
     capture: BTreeMap<PathBuf, assets::CaptureAssets>,
     /// Automatic fleet-recovery snapshot state.
     recovery: Recovery,
+    /// Identity of the file each agent word resolves to on the launch context's `PATH`:
+    /// what `rerun` would execute now. Keyed by agents with a live managed run at the last
+    /// refresh or launched since; `None` when no context is installed, the word is not on
+    /// `PATH`, or the stat failed.
+    binaries: BTreeMap<&'static str, Option<BinaryIdentity>>,
+    /// When `binaries` was last rebuilt; `None` forces a rebuild on the next tick.
+    binaries_at: Option<Instant>,
+    /// Rebuild interval for `binaries`. `BINARY_REFRESH` in production; a field so tests
+    /// observe a replaced binary on the next tick instead of sleeping.
+    binary_refresh: Duration,
 }
 
 impl Supervisor {
@@ -365,6 +399,9 @@ impl Supervisor {
             max_tasks: MAX_TASKS,
             capture: BTreeMap::new(),
             recovery: Recovery::new(),
+            binaries: BTreeMap::new(),
+            binaries_at: None,
+            binary_refresh: BINARY_REFRESH,
         }
     }
 
@@ -381,6 +418,9 @@ impl Supervisor {
             .collect();
         self.events.push(Event::Agents(agents));
         self.launch = Some(ctx);
+        // `rerun` now resolves on the new `PATH`: re-resolve before the next snapshot
+        // rather than compare against the previous client's binaries.
+        self.binaries_at = None;
     }
 
     /// Shrink the TERM→KILL grace so escalation tests run in milliseconds.
@@ -393,6 +433,12 @@ impl Supervisor {
     #[cfg(test)]
     pub fn set_max_tasks(&mut self, limit: usize) {
         self.max_tasks = limit;
+    }
+
+    /// Re-resolve agent binaries on every tick so a replaced file shows at once.
+    #[cfg(test)]
+    pub fn set_binary_refresh(&mut self, interval: Duration) {
+        self.binary_refresh = interval;
     }
 
     /// Enable recovery with test-specific timings.
@@ -612,6 +658,7 @@ impl Supervisor {
     pub fn tick(&mut self) {
         self.reap();
         let now = Instant::now();
+        self.refresh_binaries(now);
         // vte re-checks its ?2026 sync timeout only when bytes arrive, so a
         // child that opens BSU and stalls would freeze its view. This tick is
         // the loop's only periodic path (the idle backstop guarantees one at
@@ -655,6 +702,7 @@ impl Supervisor {
                     group: t.group.clone(),
                     name: t.name.clone(),
                     lifecycle,
+                    upgrade: binary_stale(t, &self.binaries).then(|| UPGRADE_AVAILABLE.into()),
                     preview: t.resolve_preview(now),
                     started_ago,
                     quiet_ago,
@@ -726,6 +774,36 @@ impl Supervisor {
         }
 
         self.maybe_write_recovery(now);
+    }
+
+    /// Rebuild `binaries` once `binary_refresh` has elapsed: resolve each agent with a live
+    /// managed run on the launch context's `PATH`, exactly as `rerun` would, and identify
+    /// the file. Skip agents with no live run: no file is read for a finished or literal
+    /// fleet.
+    fn refresh_binaries(&mut self, now: Instant) {
+        if self
+            .binaries_at
+            .is_some_and(|at| now.duration_since(at) < self.binary_refresh)
+        {
+            return;
+        }
+        self.binaries_at = Some(now);
+        let path = self.launch.as_ref().and_then(|c| env_get(&c.env, "PATH"));
+        let live: std::collections::BTreeSet<&'static str> = self
+            .tasks
+            .iter()
+            .filter(|t| t.process.as_ref().is_some_and(|p| p.finished.is_none()))
+            .filter_map(|t| t.harness.map(|h| h.shape().0))
+            .collect();
+        self.binaries = live
+            .into_iter()
+            .map(|agent| {
+                let current = path
+                    .and_then(|p| harness::find_on_path(agent, p))
+                    .and_then(|b| BinaryIdentity::of(&b));
+                (agent, current)
+            })
+            .collect();
     }
 
     /// Run a due debounce or cadence pass. Skip empty or unchanged recipes and
@@ -938,7 +1016,10 @@ impl Supervisor {
                 );
                 env.to_mut().extend(plan.env);
                 notice = plan.notice;
-                meta = Some((m.agent, home, paths.capture_file, plan.resume_id));
+                // Identify the file before exec: comparing against it later answers whether
+                // `rerun` would start a different binary.
+                let binary = BinaryIdentity::of(&m.binary);
+                meta = Some((m.agent, home, paths.capture_file, plan.resume_id, binary));
                 (
                     m.agent.shape().0,
                     Exec::Managed {
@@ -959,13 +1040,19 @@ impl Supervisor {
             &env,
             &self.waker,
         )?;
-        if let Some((h, home, capture_file, resume_id)) = meta {
+        if let Some((h, home, capture_file, resume_id, binary)) = meta {
             task.harness = Some(h);
             task.resume_id = resume_id;
+            // `m.binary` came from the launch context's `PATH`, the same lookup the refresh
+            // makes, so this identity is the freshest current one. Without it, this new run
+            // would read as stale against a cache built before an upgrade, until the next
+            // refresh.
+            self.binaries.insert(h.shape().0, binary.clone());
             if let Some(p) = &mut task.process {
                 // Use the launch-time configuration for registry reads.
                 p.harness_home = home;
                 p.capture_file = Some(capture_file);
+                p.binary = binary;
             }
         }
         task.run = run;

@@ -57,8 +57,9 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | ` ` | Stopped: restored from a [session](sessions.md) and not yet started |
 | `◆` | Tagged "in use" |
 | `⚑` | The [flagship](#the-flagship) |
+| `↑` | Upgradable: the managed agent's binary on the launch `PATH` has changed on disk since this run started, so a [rerun](#rerunning-tasks) would start the new file. Shown only on running managed tasks |
 
-Look for marks in the row's two leading columns, aligned left with `◆` before `⚑`.
+Look for marks in the row's two leading columns, aligned left with `◆` before `⚑`. Look for `↑` immediately before the age, as in `↑ 4m`.
 
 When you run an agent, look for `●` during an active turn and read the preview to see what a blocked agent needs, such as `awaiting approval`. Use either hand-typed commands or Agent-page launches for both indicators. Launch from the Agent page to add session resume on rerun.
 
@@ -130,7 +131,7 @@ Press uppercase `Q` to stop the daemon and terminate each task's process group: 
 
 #### Grouping and tagging
 
-Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold and the rest dim. To its left, read one tally per [status glyph](#status-glyphs) in the order `●`, `✻`, `∙`, `✓`, `✗`, each as `<glyph> <n>`, for example `● 3  ✻ 1  ∙ 27  ✓ 3  ✗ 1`. Each row is counted under the glyph it shows, so an agent working through a quiet spell is counted under `●`, not `∙`. Glyphs with no rows are omitted. Stopped rows have a blank glyph, so their count follows in words as ` · N stopped`, or alone as `N stopped`, only while at least one stopped task is listed. With no tasks, no tallies are shown.
+Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold and the rest dim. To its left, read one tally per [status glyph](#status-glyphs) in the order `●`, `✻`, `∙`, `✓`, `✗`, each as `<glyph> <n>`, for example `● 3  ✻ 1  ∙ 27  ✓ 3  ✗ 1`. Each row is counted under the glyph it shows, so an agent working through a quiet spell is counted under `●`, not `∙`. Glyphs with no rows are omitted. Stopped rows have a blank glyph, so their count follows in words as ` · N stopped`, or alone as `N stopped`, only while at least one stopped task is listed. Upgradable rows are counted last as `↑ N`, set apart by a wider gap because each is also counted under its glyph, and omitted at zero. With no tasks, no tallies are shown.
 
 - By state: In use / Running / Idle / Completed. After 10 s without output, a running task is grouped under Idle. Completed tasks are grouped in one section, with exit status marked `✓`/`✗`. Stopped tasks are placed in Completed as well, with a blank glyph and a blank age cell: no process has run under the row, so there is no launch, output, or exit time to measure from.
 - By dir: one section per working directory; the invocation directory first, then the remaining labels sorted without regard to case.
@@ -236,6 +237,8 @@ Bindings are arranged in two columns. The guide ends with a glyph legend under G
 ## Peek
 
 Use peek to view the last screenful of the selected task in a centered box over the dashboard. Press `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, or `r` to rerun a finished task or start a stopped one. Press `Space`, `Esc`, or `q` to close peek. Press `'` to [jump to a tagged task by number](#task-organization).
+
+For an [upgradable](#status-glyphs) task, read `upgrade available` in the footer just before the `preview:` segment.
 
 Read the source of the row's dashboard preview in the footer's `preview:` segment: `floor` (the last non-blank row of the live screen), `marker` (a full-screen program with no usable title), `title` (the child's window title), or `anchor/<rule>` (a recognized agent status, tagged with its matcher). On the alternate screen, expect any current title, normalized when its format is recognized. On the primary screen, expect a retained title only when recognized and normalized by the task's agent adapter; otherwise, expect `floor`. For screen matches, look for rules such as `claude:spinner` or `codex:approval-menu`. For OSC 7501 reports, look for `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, or `osc7501:error`. Give reported status precedence over every screen match; without a message in the report, use preview text from the next qualifying source.
 

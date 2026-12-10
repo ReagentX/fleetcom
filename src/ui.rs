@@ -283,19 +283,22 @@ fn prompt_line(dir: Option<&str>, group: Option<&str>) -> String {
 const TALLY_GLYPHS: [&str; 5] = ["●", "✻", "∙", "✓", "✗"];
 
 /// The header up to the grouping strip: the name, then a `<glyph> <n>` tally
-/// per nonzero `TALLY_GLYPHS` bucket, then `N stopped` when any row is stopped.
+/// per nonzero `TALLY_GLYPHS` bucket, then `N stopped` when any row is stopped,
+/// then `↑ N` when any row is upgradable.
 /// Bucket live and finished rows by `status_glyph` itself so the header cannot
 /// disagree with the rows: an agent working through a quiet spell is
 /// `Lifecycle::Idle` but drawn `●`.
 fn header_prefix(views: &[TaskView]) -> String {
     let mut counts = [0usize; TALLY_GLYPHS.len()];
     let mut stopped = 0usize;
+    let mut upgradable = 0usize;
     for v in views {
         if v.lifecycle == Lifecycle::Stopped {
             stopped += 1;
         } else if let Some(i) = TALLY_GLYPHS.iter().position(|g| *g == status_glyph(v)) {
             counts[i] += 1;
         }
+        upgradable += usize::from(v.upgrade.is_some());
     }
     let mut tally = TALLY_GLYPHS
         .iter()
@@ -307,6 +310,13 @@ fn header_prefix(views: &[TaskView]) -> String {
     if stopped > 0 {
         let sep = if tally.is_empty() { "" } else { " · " };
         tally = format!("{tally}{sep}{stopped} stopped");
+    }
+    // Set `↑` apart from the buckets it cuts across: a stale row is also counted
+    // under its glyph. Place it before `by` because the header is truncated from the
+    // right, and this count changes while the group mode is the user's own setting.
+    if upgradable > 0 {
+        let sep = if tally.is_empty() { "" } else { "   " };
+        tally = format!("{tally}{sep}↑ {upgradable}");
     }
     // An empty fleet has no tallies: keep one gap between name and strip.
     let gap = if tally.is_empty() { "" } else { "   " };
@@ -400,7 +410,10 @@ fn task_row_parts(v: &TaskView, label: Option<char>, cols: usize) -> (String, St
         .collect();
     let glyph = status_glyph(v);
     // Leave the age cell blank for a stopped row; use its columns for the preview.
-    let time = row_age(v).map(rel_time).unwrap_or_default();
+    // Draw `↑` beside the age rather than in the marks, full on a tagged flagship.
+    // Take its two columns from the preview to keep the ages one right-aligned column.
+    let upgrade = if v.upgrade.is_some() { "↑ " } else { "" };
+    let time = format!("{upgrade}{}", row_age(v).map(rel_time).unwrap_or_default());
     let title_w = title_width(cols);
 
     // marks(2) glyph(1) sp(1) title(title_w) sp(1) preview(prev_w) sp(1) time
@@ -528,7 +541,7 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
         Mode::Jump { .. } => JUMP_HINT,
         _ => "space/esc close · enter attach",
     };
-    let footer = format!(" {keys} · preview: {} ", preview_provenance(&v.preview));
+    let footer = peek_footer(keys, v);
     render_overlay(
         out,
         app,
@@ -539,6 +552,20 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
             body: tail,
             footer: &footer,
         },
+    )
+}
+
+/// The peek footer: `keys`, then `v`'s upgrade notice when set, then the preview
+/// provenance. Place the notice before `preview:` because the footer is truncated from
+/// the right, and the notice matters more than the provenance.
+fn peek_footer(keys: &str, v: &TaskView) -> String {
+    let upgrade = v
+        .upgrade
+        .as_deref()
+        .map_or_else(String::new, |u| format!(" · {u}"));
+    format!(
+        " {keys}{upgrade} · preview: {} ",
+        preview_provenance(&v.preview)
     )
 }
 
@@ -625,6 +652,7 @@ const GUIDE: &[GuideEntry] = &[
     GuideEntry::new("✗", "failed", LEGEND_GROUP),
     GuideEntry::new("◆", "in use", LEGEND_GROUP),
     GuideEntry::new("⚑", "flagship", LEGEND_GROUP),
+    GuideEntry::new("↑", "upgradable", LEGEND_GROUP),
 ];
 
 /// The key entries: `GUIDE` up to its trailing glyph legend.
@@ -1355,6 +1383,7 @@ mod tests {
             group: None,
             name: name.map(str::to_string),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: Preview::floor(String::new()),
             started_ago: Some(std::time::Duration::from_secs(5)),
             quiet_ago: None,
@@ -1483,16 +1512,20 @@ mod tests {
         for cols in [40usize, 80] {
             for title in titles {
                 for preview in previews {
-                    let mut v = timed_view(Lifecycle::Active, None, None);
-                    v.name = Some(title.to_string());
-                    v.preview = Preview::floor(preview.to_string());
-                    let row = task_row(&v, None, cols);
-                    assert_eq!(
-                        row.width(),
-                        cols,
-                        "cols {cols} title {title:?} preview {preview:?}: {row:?}"
-                    );
-                    assert!(row.ends_with(" 2h"), "time cell lost: {row:?}");
+                    for upgrade in [None, Some("upgrade available".to_string())] {
+                        let mut v = timed_view(Lifecycle::Active, None, None);
+                        v.name = Some(title.to_string());
+                        v.preview = Preview::floor(preview.to_string());
+                        let want = if upgrade.is_some() { " ↑ 2h" } else { " 2h" };
+                        v.upgrade = upgrade;
+                        let row = task_row(&v, None, cols);
+                        assert_eq!(
+                            row.width(),
+                            cols,
+                            "cols {cols} title {title:?} preview {preview:?}: {row:?}"
+                        );
+                        assert!(row.ends_with(want), "time cell lost: {row:?}");
+                    }
                 }
             }
         }
@@ -1512,6 +1545,32 @@ mod tests {
         assert_eq!(ap.width(), wp.width(), "preview width varies with content");
         assert_eq!(at.width(), wt.width(), "time width varies with content");
         assert_eq!(wl.width() + wp.width() + wt.width(), cols);
+    }
+
+    /// Draw `↑ ` immediately before the age on an upgradable row. Take its two
+    /// columns from the preview, so the age keeps its column and the marks and
+    /// lead cell are untouched, on a tagged flagship too.
+    #[test]
+    fn task_row_upgrade_marker_precedes_the_age() {
+        for cols in [40usize, 80] {
+            let mut plain = timed_view(Lifecycle::Idle, Some(Duration::from_mins(4)), None);
+            plain.tagged = true;
+            plain.flagship = true;
+            plain.preview = Preview::floor("x".repeat(cols));
+            let stale = TaskView {
+                upgrade: Some("upgrade available".into()),
+                ..plain.clone()
+            };
+            let (pl, pp, pt) = task_row_parts(&plain, None, cols);
+            let (sl, sp, st) = task_row_parts(&stale, None, cols);
+            assert_eq!(pt, " 4m");
+            assert_eq!(st, " ↑ 4m");
+            assert_eq!(sl, pl, "the lead cell, marks included, is unchanged");
+            assert_eq!(sp.width() + 2, pp.width(), "the preview yields two columns");
+            let row = task_row(&stale, None, cols);
+            assert_eq!(row.width(), cols, "{row:?}");
+            assert!(row.starts_with("◆⚑"), "{row:?}");
+        }
     }
 
     /// Every entry is non-empty, no key is duplicated, and each group label is
@@ -1538,14 +1597,14 @@ mod tests {
         assert_eq!(groups.last().unwrap()[0].group, LEGEND_GROUP);
     }
 
-    /// Legend glyphs follow the header's tally order, then the two row marks,
-    /// and every glyph `status_glyph` draws, except the blank stopped one, is a
+    /// Legend glyphs follow the header's tally order, then the two row marks and
+    /// the upgrade marker, and every glyph `status_glyph` draws, except the blank stopped one, is a
     /// tally glyph: one vocabulary across rows, header, and legend.
     #[test]
     fn guide_legend_names_the_row_glyphs_in_tally_order() {
         let legend: Vec<&str> = GUIDE[guide_keys().len()..].iter().map(|e| e.key).collect();
         let mut want: Vec<&str> = TALLY_GLYPHS.to_vec();
-        want.extend(["◆", "⚑"]);
+        want.extend(["◆", "⚑", "↑"]);
         assert_eq!(legend, want);
 
         let lifecycles = [
@@ -1681,6 +1740,65 @@ mod tests {
             row(Lifecycle::Stopped, false),
         ];
         assert_eq!(strip(&stopped), "   2 stopped");
+    }
+
+    /// Count upgradable rows as `↑ N` after the tallies and any stopped count,
+    /// three spaces apart, still before `by`; omit it at zero. A stale row also
+    /// stays counted under its glyph.
+    #[test]
+    fn header_prefix_counts_upgradable_rows_apart() {
+        let stale = |lifecycle, working| TaskView {
+            upgrade: Some("upgrade available".into()),
+            preview: Preview {
+                working,
+                ..Preview::floor(String::new())
+            },
+            ..timed_view(lifecycle, None, None)
+        };
+        let fresh = timed_view(Lifecycle::Active, None, None);
+
+        assert_eq!(
+            header_prefix(std::slice::from_ref(&fresh)),
+            "  fleetcom   ✻ 1      by ",
+            "no marker at zero"
+        );
+        assert_eq!(
+            header_prefix(&[stale(Lifecycle::Idle, true), fresh.clone()]),
+            "  fleetcom   ● 1  ✻ 1   ↑ 1      by "
+        );
+        assert_eq!(
+            header_prefix(&[
+                stale(Lifecycle::Active, false),
+                stale(Lifecycle::Idle, false),
+                timed_view(Lifecycle::Failed, None, None),
+                timed_view(Lifecycle::Stopped, None, None),
+            ]),
+            "  fleetcom   ✻ 1  ∙ 1  ✗ 1 · 1 stopped   ↑ 2      by "
+        );
+    }
+
+    /// Insert the upgrade notice between the keys and `preview:`, in the plain and
+    /// armed-jump footers alike; omit the segment without a notice.
+    #[test]
+    fn peek_footer_places_the_upgrade_notice_before_the_provenance() {
+        let plain = timed_view(Lifecycle::Active, None, None);
+        let stale = TaskView {
+            upgrade: Some("upgrade available".into()),
+            ..plain.clone()
+        };
+        let keys = "space/esc close · enter attach";
+        assert_eq!(
+            peek_footer(keys, &plain),
+            " space/esc close · enter attach · preview: floor "
+        );
+        assert_eq!(
+            peek_footer(keys, &stale),
+            " space/esc close · enter attach · upgrade available · preview: floor "
+        );
+        assert_eq!(
+            peek_footer(JUMP_HINT, &stale),
+            format!(" {JUMP_HINT} · upgrade available · preview: floor ")
+        );
     }
 
     /// Overlay borders remain column-exact for wide and overlong labels.

@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use crate::frame::{KIND_CONTROL, KIND_HELLO, KIND_SCREEN};
 
 /// Wire-protocol version; mismatched peers are rejected during the handshake.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// Reserved dashboard label for tasks without a custom group.
 pub const UNASSIGNED: &str = "Unassigned";
@@ -406,6 +406,10 @@ pub struct TaskView {
     /// Custom display name; `None` means unnamed.
     pub name: Option<String>,
     pub lifecycle: Lifecycle,
+    /// Display text when this run's agent binary changed on disk since launch, so a rerun
+    /// would start a different file; `None` otherwise. Branch only on presence: the
+    /// daemon owns the wording, so new text needs no protocol bump.
+    pub upgrade: Option<String>,
     /// The dashboard preview, resolved by the core at snapshot time.
     pub preview: Preview,
     /// Time since launch of the current run; `None` for a stopped task, which
@@ -921,6 +925,8 @@ pub fn encode_event(ev: &Event) -> (u8, Vec<u8>) {
                 insert_opt_ms(&mut o, "started_ms", tv.started_ago);
                 insert_opt_ms(&mut o, "quiet_ms", tv.quiet_ago);
                 insert_opt_ms(&mut o, "finished_ms", tv.finished_ago);
+                // Present only on a stale run, like the labels above.
+                insert_opt_str(&mut o, "upgrade", tv.upgrade.as_deref());
                 let _ = arr.push(o);
             }
             jzon::object! { "t": "tasks", "tasks": arr }
@@ -997,6 +1003,7 @@ pub fn decode_event(kind: u8, payload: &[u8]) -> Option<Event> {
                             group: opt_str(&tv["group"])?,
                             name: opt_str(&tv["name"])?,
                             lifecycle: Lifecycle::from_label(tv["life"].as_str()?)?,
+                            upgrade: opt_str(&tv["upgrade"])?,
                             preview: Preview {
                                 text: tv["preview"].as_str()?.to_string(),
                                 source: PreviewSource::from_label(tv["src"].as_str()?)?,
