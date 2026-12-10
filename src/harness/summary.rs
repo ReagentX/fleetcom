@@ -42,24 +42,44 @@ use crate::preview::SummaryAdapter;
 /// `blocked kind=permission` record without a `msg`.
 pub const AWAITING_APPROVAL: &str = "awaiting approval";
 
-/// Classify each emitted anchor rule ID as working or idle. Return `None` for
-/// unknown IDs. Include every ID from the adapters and the OSC 7501 tier
-/// (`crate::preview`) to check every classification in the corpus test.
-pub fn rule_reports_working(rule: &str) -> Option<bool> {
+/// What an anchor rule ID says the agent is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleState {
+    /// A turn in progress: the `●` glyph.
+    Working,
+    /// A dialog or prompt that waits on the user's answer.
+    AwaitsUser,
+    /// Neither: at rest, finished, or a passive wait such as `claude:waiting`, which
+    /// waits on background agents, not on the user.
+    Other,
+}
+
+/// Classify each emitted anchor rule ID. Return `None` for unknown IDs. Include every
+/// ID from the adapters and the OSC 7501 tier (`crate::preview`) to check every
+/// classification in the corpus test.
+pub fn rule_state(rule: &str) -> Option<RuleState> {
     match rule {
-        "claude:spinner" | "codex:working" | "grok:spinner" | "osc7501:working" => Some(true),
-        "claude:approval-menu"
-        | "claude:waiting"
-        | "codex:approval-menu"
-        | "codex:ran"
-        | "codex:worked"
-        | "grok:worked"
-        | "osc7501:blocked"
-        | "osc7501:done"
-        | "osc7501:idle"
-        | "osc7501:error" => Some(false),
+        "claude:spinner" | "codex:working" | "grok:spinner" | "osc7501:working" => {
+            Some(RuleState::Working)
+        }
+        "claude:approval-menu" | "codex:approval-menu" | "osc7501:blocked" => {
+            Some(RuleState::AwaitsUser)
+        }
+        "claude:waiting" | "codex:ran" | "codex:worked" | "grok:worked" | "osc7501:done"
+        | "osc7501:idle" | "osc7501:error" => Some(RuleState::Other),
         _ => None,
     }
+}
+
+/// Whether `rule` reports a turn in progress, per [`rule_state`]; `None` for unknown IDs.
+pub fn rule_reports_working(rule: &str) -> Option<bool> {
+    rule_state(rule).map(|s| s == RuleState::Working)
+}
+
+/// Whether `rule` reports a dialog waiting on the user, per [`rule_state`]. An unknown ID
+/// is not one.
+pub fn rule_awaits_user(rule: &str) -> bool {
+    rule_state(rule) == Some(RuleState::AwaitsUser)
 }
 
 /// Whether `c` is a Unicode Braille Patterns code point used as a spinner

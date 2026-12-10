@@ -1416,6 +1416,7 @@ impl App {
             }
             // Restart only finished tasks.
             KeyCode::Char('r') => self.rerun_selected(),
+            KeyCode::Char('U') => self.upgrade_selected(),
             // Only an unmodified `X` is a destructive command.
             KeyCode::Char('X') => self.kill_or_remove_selected(),
             _ => {}
@@ -1654,6 +1655,8 @@ impl App {
             KeyCode::Enter => self.attach(),
             // Keep the peek overlay open while the restarted task streams output.
             KeyCode::Char('r') => self.rerun_selected(),
+            // Stay in peek to watch the agent come back on the new binary.
+            KeyCode::Char('U') => self.upgrade_selected(),
             KeyCode::Char('\'') => self.arm_jump(true),
             _ => {}
         }
@@ -2049,6 +2052,22 @@ impl App {
                 id: self.views[i].id,
             });
         }
+    }
+
+    /// Ask the core to upgrade the selected agent when the local snapshot marks it
+    /// upgradable. The core validates again: the snapshot may be a tick old, and only
+    /// the core can see whether the agent is mid-turn.
+    fn upgrade_selected(&mut self) {
+        let Some(i) = self.selected_task() else {
+            return;
+        };
+        if self.views[i].upgrade.is_none() {
+            self.status = Some("no upgrade available".into());
+            return;
+        }
+        self.transport.send(Command::Upgrade {
+            id: self.views[i].id,
+        });
     }
 
     fn kill_or_remove_selected(&mut self) {

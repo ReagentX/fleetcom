@@ -38,6 +38,7 @@ fn command_round_trips() {
         Command::Kill { id: 7 },
         Command::Remove { id: 3 },
         Command::Restart { id: 4 },
+        Command::Upgrade { id: 6 },
         Command::Tag { id: 2, on: true },
         Command::Flagship { id: Some(2) },
         Command::Flagship { id: None },
@@ -177,9 +178,10 @@ fn command_round_trips() {
             Command::Shutdown => 17,
             Command::Flagship { .. } => 18,
             Command::SpawnAgent { .. } => 19,
+            Command::Upgrade { .. } => 20,
         }
     }
-    let mut seen = [false; 20];
+    let mut seen = [false; 21];
     for c in cases {
         seen[variant_index(&c)] = true;
         let (k, p) = encode_command(&c);
@@ -931,6 +933,30 @@ fn flagship_wire_form() {
     for json in [
         r#"{"t":"flagship","id":"5"}"#, // id must be a number
         r#"{"t":"flagship","id":-1}"#,  // id must be unsigned
+    ] {
+        assert_eq!(
+            decode_command(KIND_CONTROL, json.as_bytes()),
+            None,
+            "should reject {json}"
+        );
+    }
+}
+
+/// Encode the upgrade target as a bare unsigned id; reject a missing, null, signed, or
+/// string id rather than guess a task.
+#[test]
+fn upgrade_wire_form() {
+    let (k, p) = encode_command(&Command::Upgrade { id: 5 });
+    assert_eq!(k, KIND_CONTROL);
+    assert_eq!(
+        std::str::from_utf8(&p).unwrap(),
+        r#"{"t":"upgrade","id":5}"#
+    );
+    for json in [
+        r#"{"t":"upgrade"}"#,
+        r#"{"t":"upgrade","id":null}"#,
+        r#"{"t":"upgrade","id":-1}"#,
+        r#"{"t":"upgrade","id":"5"}"#,
     ] {
         assert_eq!(
             decode_command(KIND_CONTROL, json.as_bytes()),

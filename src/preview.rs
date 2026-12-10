@@ -248,6 +248,11 @@ impl PreviewState {
         self.rendered.frozen
     }
 
+    /// The preview committed by the last resolution: what the dashboard shows.
+    pub fn rendered(&self) -> &Preview {
+        &self.rendered
+    }
+
     /// Resolve the rendered preview against the current screen. Use the supplied
     /// `now` rather than reading the clock, so tests can control hold durations.
     /// Recompute the candidate only after a revision change; commit the cached

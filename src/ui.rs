@@ -631,6 +631,7 @@ const GUIDE: &[GuideEntry] = &[
     GuideEntry::new("enter", "attach", "Act"),
     GuideEntry::new("space", "peek", "Act"),
     GuideEntry::new("r", "rerun finished", "Act"),
+    GuideEntry::new("U", "upgrade agent", "Act"),
     GuideEntry::new("X", "kill or remove", "Act"),
     GuideEntry::new("m", "tag in use", "Organize"),
     GuideEntry::new("]", "flagship", "Organize"),
@@ -2020,6 +2021,15 @@ mod tests {
         let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
         assert_eq!(at("'"), at("M") + 1);
         assert_eq!(GUIDE[at("'")].group, "Navigate");
+    }
+
+    /// List `U` immediately after `r` under Act.
+    #[test]
+    fn guide_lists_the_upgrade_key_after_rerun() {
+        let keys: Vec<&str> = GUIDE.iter().map(|e| e.key).collect();
+        let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+        assert_eq!(at("U"), at("r") + 1);
+        assert_eq!(GUIDE[at("U")].group, "Act");
     }
 
     /// List both flagship keys in the guide under their respective groups.

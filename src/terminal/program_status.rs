@@ -364,6 +364,10 @@ pub(super) struct StatusSlot {
     main: Option<Stamped>,
     /// Open id-scoped `blocked` records, oldest first.
     standins: Vec<(Vec<u8>, Stamped)>,
+    /// Whether an id-less `working` record has ever been applied. Never cleared,
+    /// not even by [`Self::reset`]: a turn leaves a conversation behind whatever the
+    /// status says afterward. See [`Self::reported_working`].
+    reported_working: bool,
 }
 
 impl StatusSlot {
@@ -375,6 +379,7 @@ impl StatusSlot {
             // started later in the same PTY gets its startup dialogs too.
             (None, Change::Clear) => self.reset(),
             (None, Change::Set(status)) => {
+                self.reported_working |= status.state == State::Working;
                 self.main = Some(Stamped { status, alt_epoch });
                 self.standins.clear();
             }
@@ -391,9 +396,19 @@ impl StatusSlot {
         }
     }
 
-    /// Forget every status and restart the `id=` rule.
+    /// Forget every status and restart the `id=` rule. Keep `reported_working`.
     pub(super) fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            reported_working: self.reported_working,
+            ..Self::default()
+        };
+    }
+
+    /// Whether the program has ever reported `working`, i.e. run a turn, since this
+    /// slot was created. Latched where records apply, on the PTY reader thread, so it
+    /// holds even for a turn no tick observed.
+    pub(super) fn reported_working(&self) -> bool {
+        self.reported_working
     }
 
     /// The status in effect when the current alternate-screen epoch is `now`

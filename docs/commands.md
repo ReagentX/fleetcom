@@ -36,6 +36,7 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `g` | Assign the selected task to a group (through the group picker) |
 | `R` | Rename the selected task: a display name shown in place of the command |
 | `r` | Rerun a finished task or start a stopped one; resume the conversation for a managed agent |
+| `U` | [Upgrade](#upgrading-agents) an upgradable (`↑`) agent at rest: relaunch it on the new binary in the same conversation |
 | `X` | Kill a running task (`TERM`, then `KILL` after 2 s), or remove a finished or stopped one |
 | `w` | Save the current tasks as a session |
 | `o` | Load a saved session or a recovery snapshot (through the [session picker](#the-o-session-picker)) |
@@ -57,7 +58,7 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | ` ` | Stopped: restored from a [session](sessions.md) and not yet started |
 | `◆` | Tagged "in use" |
 | `⚑` | The [flagship](#the-flagship) |
-| `↑` | Upgradable: the managed agent's binary on the launch `PATH` has changed on disk since this run started, so a [rerun](#rerunning-tasks) would start the new file. Shown only on running managed tasks |
+| `↑` | Upgradable: the managed agent's binary on the launch `PATH` has changed on disk since this run started, so a [rerun](#rerunning-tasks) would start the new file. Shown only on running managed tasks; press `U` to [upgrade](#upgrading-agents) |
 
 Look for marks in the row's two leading columns, aligned left with `◆` before `⚑`. Look for `↑` immediately before the age, as in `↑ 4m`.
 
@@ -120,6 +121,12 @@ Press `r` to rerun a finished task or start a stopped one: a task restored from 
 On rerun, start the replacement in the same directory with the requesting client's environment. For a literal task, run the exact command text again. For a managed agent, resolve the binary on the current `PATH` and resume the captured conversation when an ID is known; see [agent session resume](agent-resume.md). For a stopped managed agent, resume its stored session ID. Binary lookup is deferred until you press `r`, so you can load the session without the agent installed.
 
 On rerun, the task's ID, `◆` tag, group, name, and spawn order are preserved; its clock and screen are reset. Under lifecycle sorting, the restarted task may be listed in another section. You can also rerun inside peek without closing the overlay.
+
+#### Upgrading agents
+
+Press uppercase `U` on an [upgradable](#status-glyphs) (`↑`) managed agent to move it onto the new binary without leaving its conversation. `fleetcom` sends `TERM` to the run, and once it exits, starts the binary now on the launch `PATH` in its place: the conversation is resumed if the run had one, either because it was launched to resume one or because the agent has reported a turn. Otherwise the agent starts fresh. As with rerun, the task's ID, `◆` tag, group, and name are preserved, and so is its `⚑` flagship mark. The exit itself is never shown; read `upgraded <agent>` on the status line once the new run starts. You can also upgrade inside peek and watch the agent return.
+
+The agent is never interrupted by an upgrade. `U` is refused, with the reason on the status line, for a task that is not upgradable, an agent mid-turn (`●`) or waiting on you (`blocked`, such as an approval dialog), and an agent whose conversation has no known session ID. Press `U` again once the agent is idle. To restart the agent regardless, press `X`, then `r` once the task has finished. If you kill or remove a task while its upgrade is pending, the upgrade is canceled and the task stays finished. If the new run cannot start, the task is left finished with the reason on the status line; press `r` to retry.
 
 #### Disconnecting and quitting
 
@@ -236,9 +243,9 @@ Bindings are arranged in two columns. The guide ends with a glyph legend under G
 
 ## Peek
 
-Use peek to view the last screenful of the selected task in a centered box over the dashboard. Press `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, or `r` to rerun a finished task or start a stopped one. Press `Space`, `Esc`, or `q` to close peek. Press `'` to [jump to a tagged task by number](#task-organization).
+Use peek to view the last screenful of the selected task in a centered box over the dashboard. Press `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, `r` to rerun a finished task or start a stopped one, or `U` to [upgrade](#upgrading-agents) an upgradable agent. Press `Space`, `Esc`, or `q` to close peek. Press `'` to [jump to a tagged task by number](#task-organization).
 
-For an [upgradable](#status-glyphs) task, read `upgrade available` in the footer just before the `preview:` segment.
+For an [upgradable](#status-glyphs) task, read `upgrade available` in the footer just before the `preview:` segment, and press `U` to upgrade it without closing peek.
 
 Read the source of the row's dashboard preview in the footer's `preview:` segment: `floor` (the last non-blank row of the live screen), `marker` (a full-screen program with no usable title), `title` (the child's window title), or `anchor/<rule>` (a recognized agent status, tagged with its matcher). On the alternate screen, expect any current title, normalized when its format is recognized. On the primary screen, expect a retained title only when recognized and normalized by the task's agent adapter; otherwise, expect `floor`. For screen matches, look for rules such as `claude:spinner` or `codex:approval-menu`. For OSC 7501 reports, look for `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, or `osc7501:error`. Give reported status precedence over every screen match; without a message in the report, use preview text from the next qualifying source.
 

@@ -914,6 +914,52 @@ fn stopped_row_is_finished_for_every_client_gate() {
     );
 }
 
+/// `U` sends `Upgrade` for an upgradable selection from the dashboard and from peek, and
+/// peek stays open. It sends nothing for a selection with no upgrade, reporting why
+/// locally, and nothing at all with no selection.
+#[test]
+fn upgrade_key_sends_upgrade_for_an_upgradable_selection() {
+    let mut app = App::new_local(30, 100);
+    let dir = app.invocation_dir.clone();
+    let stale = TaskView {
+        managed: true,
+        upgrade: Some("upgrade available".into()),
+        ..view(1, dir.clone(), false, None)
+    };
+    app.views = vec![stale, view(2, dir, false, None)];
+    let sent = app.record_sends();
+
+    app.selected_id = None;
+    app.hit(key(KeyCode::Char('U')));
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "no selection sends nothing"
+    );
+    assert_eq!(app.status, None);
+
+    app.selected_id = Some(2);
+    app.hit(key(KeyCode::Char('U')));
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "a current run sends nothing"
+    );
+    assert_eq!(app.status.as_deref(), Some("no upgrade available"));
+
+    app.selected_id = Some(1);
+    app.hit(key(KeyCode::Char('U')));
+    app.mode = Mode::Peek;
+    app.hit(key(KeyCode::Char('U')));
+    assert_eq!(
+        app.mode,
+        Mode::Peek,
+        "peek stays open to watch the agent return"
+    );
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![Command::Upgrade { id: 1 }, Command::Upgrade { id: 1 }]
+    );
+}
+
 /// `r` sends `Restart` only for a finished selection. On a running task
 /// the key is a client-side no-op: nothing crosses the transport, so no
 /// supervisor complaint lands in the status line. On a finished one the
@@ -2835,10 +2881,10 @@ fn guide_overlay_ignores_dashboard_keys() {
     assert!(app.views[0].tagged);
 }
 
-/// A 30-row terminal shows the group headings and the glyph legend.
+/// A 31-row terminal shows the group headings and the glyph legend.
 #[test]
 fn guide_overlay_groups_its_entries_when_the_terminal_is_tall() {
-    let mut app = App::new_local(30, 100);
+    let mut app = App::new_local(31, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
     assert!(f.contains("┌─ guide "), "{f:?}");
@@ -2863,13 +2909,13 @@ fn guide_overlay_drops_the_group_headers_before_any_entry() {
     );
 }
 
-/// At 12 rows, show twelve of 22 keys and report ten hidden entries.
+/// At 12 rows, show twelve of 23 keys and report eleven hidden entries.
 #[test]
 fn guide_overlay_reports_clipped_entries_on_its_border() {
     let mut app = App::new_local(12, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
-    assert!(f.contains("? esc close · +10 more"), "{f:?}");
+    assert!(f.contains("? esc close · +11 more"), "{f:?}");
     assert!(!f.contains("save session"), "the tail is clipped: {f:?}");
 }
 

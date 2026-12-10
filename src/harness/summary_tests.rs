@@ -1856,8 +1856,8 @@ fn corpus_positive_states_resolve_exactly() {
     }
     for Case(name, bytes, adapter, text, rule) in cases {
         assert!(
-            rule_reports_working(rule).is_some(),
-            "{rule}: a new rule id must be classified in rule_reports_working"
+            rule_state(rule).is_some(),
+            "{rule}: a new rule id must be classified in rule_state"
         );
         let got = corpus(bytes, adapter, 120);
         assert_eq!(got, anchor(text, rule), "{name}");
@@ -1868,32 +1868,38 @@ fn corpus_positive_states_resolve_exactly() {
     }
 }
 
-/// Check every emitted rule ID against its working classification. Require `None`
-/// for unregistered IDs such as typos and IDs from future adapters.
-/// Fail if an adapter adds a matcher without adding its classification here.
+/// Check every emitted rule ID against its classification, and both derived
+/// predicates against it. Require `None` for unregistered IDs such as typos and IDs
+/// from future adapters. Fail if an adapter adds a matcher without adding its
+/// classification here.
 #[test]
-fn rule_reports_working_classifies_every_emitted_id() {
+fn rule_state_classifies_every_emitted_id() {
+    use RuleState::{AwaitsUser, Other, Working};
     let table = [
-        ("claude:spinner", true),
-        ("codex:working", true),
-        ("grok:spinner", true),
-        ("claude:approval-menu", false),
-        ("claude:waiting", false),
-        ("codex:approval-menu", false),
-        ("codex:ran", false),
-        ("codex:worked", false),
-        ("grok:worked", false),
-        ("osc7501:working", true),
-        ("osc7501:blocked", false),
-        ("osc7501:done", false),
-        ("osc7501:idle", false),
-        ("osc7501:error", false),
+        ("claude:spinner", Working),
+        ("codex:working", Working),
+        ("grok:spinner", Working),
+        ("claude:approval-menu", AwaitsUser),
+        ("claude:waiting", Other),
+        ("codex:approval-menu", AwaitsUser),
+        ("codex:ran", Other),
+        ("codex:worked", Other),
+        ("grok:worked", Other),
+        ("osc7501:working", Working),
+        ("osc7501:blocked", AwaitsUser),
+        ("osc7501:done", Other),
+        ("osc7501:idle", Other),
+        ("osc7501:error", Other),
     ];
-    for (rule, working) in table {
-        assert_eq!(rule_reports_working(rule), Some(working), "{rule}");
+    for (rule, state) in table {
+        assert_eq!(rule_state(rule), Some(state), "{rule}");
+        assert_eq!(rule_reports_working(rule), Some(state == Working), "{rule}");
+        assert_eq!(rule_awaits_user(rule), state == AwaitsUser, "{rule}");
     }
     for rule in ["osc7501:clear", "claude:spinne", "claude:", ""] {
+        assert_eq!(rule_state(rule), None, "{rule:?}");
         assert_eq!(rule_reports_working(rule), None, "{rule:?}");
+        assert!(!rule_awaits_user(rule), "{rule:?}");
     }
 }
 

@@ -25,9 +25,11 @@ use rustix::process::{WaitId, WaitIdOptions, waitid};
 use crate::{
     core::{Wake, Waker},
     emulator::{ClipboardStores, Emulator},
+    harness::summary::rule_awaits_user,
     input,
-    preview::PreviewState,
+    preview::{PreviewState, ScreenFacts},
     protocol::{Key, Lifecycle, Mods, MouseKind, Preview, ScrollAction, env_get},
+    terminal::program_status::State,
 };
 
 /// Maximum bytes admitted to one task's writer queue but not yet written to the
@@ -127,6 +129,11 @@ pub struct Process {
     /// Dashboard-preview resolution state for this run. Reset on rerun by
     /// replacing the whole `Process`.
     preview: PreviewState,
+    /// Whether this run is known to have a conversation without asking the emulator: it
+    /// was launched to resume one, or its dashboard preview has reported `working` (the
+    /// `●` glyph) at least once, which also covers an adapter's screen-scraped turn. See
+    /// [`Process::has_conversation`].
+    pub conversation: bool,
     /// Wall-clock spawn time used to validate the Claude PID registry record.
     pub spawned_at: SystemTime,
     exit_code: Option<i32>,
@@ -306,8 +313,12 @@ impl Task {
                 ..Preview::floor(String::new())
             };
         };
-        let emu = p.parser.lock();
-        p.preview.resolve(now, &*emu, self.summary_adapter).clone()
+        let preview = {
+            let emu = p.parser.lock();
+            p.preview.resolve(now, &*emu, self.summary_adapter).clone()
+        };
+        p.conversation |= preview.working;
+        preview
     }
 
     /// Freeze the preview once output is complete. Apply any open `?2026` frame
@@ -459,6 +470,7 @@ impl Process {
             capture_file: None,
             binary: None,
             preview: PreviewState::new(),
+            conversation: false,
             spawned_at: SystemTime::now(),
             exit_code: None,
             started: Instant::now(),
@@ -472,6 +484,40 @@ impl Process {
     /// Return the session-leader PID.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// What the agent is doing that an upgrade must not interrupt: `"blocked"` while its
+    /// OSC 7501 status, or an approval menu on its screen, waits on the user; `"working"`
+    /// while that status or the dashboard preview reports a turn in progress; else `None`.
+    /// The preview is the one the last tick resolved, so a refusal matches the `●` the
+    /// user sees.
+    pub fn busy(&self) -> Option<&'static str> {
+        let reported = self.parser.lock().program_status().map(|s| s.state);
+        let shown = self.preview.rendered();
+        match reported {
+            Some(State::Blocked(_)) => Some("blocked"),
+            Some(State::Working) => Some("working"),
+            // An approval menu scraped from the screen is a dialog too, for an agent
+            // that does not report it over OSC 7501.
+            _ if shown.rule.is_some_and(rule_awaits_user) => Some("blocked"),
+            _ if shown.working => Some("working"),
+            _ => None,
+        }
+    }
+
+    /// Whether this run has a conversation to resume: `conversation`, or an OSC 7501
+    /// `working` report the emulator latched. A managed agent writes its transcript only
+    /// once a turn runs, so a run without one must relaunch fresh: `claude --resume` of a
+    /// pinned ID with no transcript exits 1. The emulator latch matters because the
+    /// preview latch is set only on `tick`, which runs only while a client is connected,
+    /// and a turn can run while none is.
+    pub fn has_conversation(&self) -> bool {
+        self.conversation || self.parser.lock().reported_working()
+    }
+
+    /// Whether SIGTERM has been sent to this run's group.
+    pub fn terminating(&self) -> bool {
+        self.term_sent.is_some()
     }
 
     /// Latch the exit code and finish time if the leader has exited, without

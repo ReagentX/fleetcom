@@ -78,6 +78,10 @@ pub enum Command {
     /// task, rerun the exact text; for a managed task, resume the captured session. Reject
     /// this request for running tasks.
     Restart { id: u64 },
+    /// Move a live managed run whose agent binary changed on disk onto the new binary,
+    /// keeping its conversation: terminate it at rest, then relaunch it in place once the
+    /// exit lands. Reject this request for a run that is working, blocked, or not stale.
+    Upgrade { id: u64 },
     /// Set the manual "in use" tag.
     Tag { id: u64, on: bool },
     /// Mark the flagship, displacing any prior mark, or clear it for `None`.
@@ -628,6 +632,7 @@ pub fn encode_command(cmd: &Command) -> (u8, Vec<u8>) {
         Command::Kill { id } => jzon::object! { "t": "kill", "id": *id },
         Command::Remove { id } => jzon::object! { "t": "remove", "id": *id },
         Command::Restart { id } => jzon::object! { "t": "restart", "id": *id },
+        Command::Upgrade { id } => jzon::object! { "t": "upgrade", "id": *id },
         Command::Tag { id, on } => jzon::object! { "t": "tag", "id": *id, "on": *on },
         // Preserve a cleared mark as JSON null.
         Command::Flagship { id } => jzon::object! { "t": "flagship", "id": *id },
@@ -771,6 +776,9 @@ pub fn decode_command(kind: u8, payload: &[u8]) -> Option<Command> {
             id: v["id"].as_u64()?,
         },
         "restart" => Command::Restart {
+            id: v["id"].as_u64()?,
+        },
+        "upgrade" => Command::Upgrade {
             id: v["id"].as_u64()?,
         },
         "tag" => Command::Tag {

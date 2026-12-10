@@ -2153,6 +2153,353 @@ fn upgrade_cache_follows_launches_and_context_changes() {
     assert_eq!(got[&new].as_deref(), Some(UPGRADE_AVAILABLE));
 }
 
+// --- `Upgrade` ----------------------------------------------------------
+
+/// Session ID a stub agent registers in the claude registry under its own PID.
+const STUB_REGISTRY_ID: &str = "11111111-2222-4333-8444-555555555555";
+
+/// Install a fake agent `name` in `bin`, driven by files in `dir`. Each launch appends
+/// its argv to `dir/argv` and registers `STUB_REGISTRY_ID` in the claude registry kept
+/// in `dir` (see `agent_path_ctx`). On SIGTERM it deletes that record and exits 143, as
+/// claude does. It reads `dir/mode` once at start, touches `dir/ready.<pid>` once its
+/// signal handling is set, then:
+/// - `working` or `blocked`: reports that OSC 7501 state, then rests;
+/// - `turn`: reports `working`, then `idle` after one line of input, then rests;
+/// - `deaf`: ignores SIGTERM and rests;
+/// - anything else: rests.
+///
+/// Write it beside the target and rename it over, so every call yields a new inode.
+fn install_agent_stub(dir: &Path, bin: &Path, name: &str) {
+    std::fs::create_dir_all(bin).unwrap();
+    let staged = bin.join(format!(".{name}.staged"));
+    write_executable(
+        &staged,
+        &format!(
+            r#"d='{d}'
+echo "$*" >> "$d/argv"
+/bin/mkdir -p "$d/claude-home/sessions"
+rec="$d/claude-home/sessions/$$.json"
+printf '{{"pid":%s,"sessionId":"{STUB_REGISTRY_ID}","cwd":"%s","startedAt":%s,"kind":"interactive"}}' $$ "$d" "$(($(/bin/date +%s) * 1000))" > "$rec"
+mode=$(/bin/cat "$d/mode" 2>/dev/null)
+trap '/bin/rm -f "$rec"; exit 143' TERM
+[ "$mode" = deaf ] && trap '' TERM
+: > "$d/ready.$$"
+case "$mode" in
+  working) printf '\033]7501;state=working\007' ;;
+  blocked) printf '\033]7501;state=blocked:kind=permission\007' ;;
+  turn) printf '\033]7501;state=working\007'; read -r _; printf '\033]7501;state=idle\007' ;;
+esac
+/bin/sleep 30 &
+wait"#,
+            d = dir.display()
+        ),
+    );
+    std::fs::rename(&staged, bin.join(name)).unwrap();
+}
+
+/// Set the mode the next stub launch in `dir` reads; `None` rests.
+fn stub_mode(dir: &Path, mode: Option<&str>) {
+    match mode {
+        Some(m) => std::fs::write(dir.join("mode"), m).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(dir.join("mode"));
+        }
+    }
+}
+
+/// Each stub launch's argv, one line per launch, once `launches` have recorded theirs.
+fn stub_argv(dir: &Path, launches: usize) -> Vec<String> {
+    let read = || -> Vec<String> {
+        std::fs::read_to_string(dir.join("argv"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    wait_until(Duration::from_secs(5), || read().len() >= launches);
+    read()
+}
+
+/// Launch managed `agent` in `dir` under a stub-driven supervisor and return it with the
+/// task id. Re-resolve binaries on every tick so a swap shows at once.
+fn stub_fleet(dir: &Path, agent: &str, mode: Option<&str>) -> (Supervisor, u64) {
+    let bin = dir.join("bin");
+    install_agent_stub(dir, &bin, agent);
+    stub_mode(dir, mode);
+    let mut s = sup_ctx(agent_path_ctx(dir, &bin));
+    s.set_binary_refresh(Duration::ZERO);
+    s.apply(Command::SpawnAgent {
+        agent: agent.into(),
+        cwd: dir.to_path_buf(),
+        group: None,
+    });
+    let id = spawned_id(&mut s);
+    wait_stub_ready(&s, dir, id);
+    (s, id)
+}
+
+/// Wait until task `id`'s current stub run has registered and set its signal handling.
+fn wait_stub_ready(s: &Supervisor, dir: &Path, id: u64) {
+    let t = s.tasks.iter().find(|t| t.id == id).unwrap();
+    let pid = t.process.as_ref().unwrap().pid().unwrap();
+    let ready = dir.join(format!("ready.{pid}"));
+    assert!(
+        wait_until(Duration::from_secs(5), || ready.exists()),
+        "stub {pid} never became ready"
+    );
+}
+
+/// Tick until task `id`'s preview satisfies `pred`, or fail with `why`.
+fn tick_until_preview_of(s: &mut Supervisor, id: u64, why: &str, pred: impl Fn(&Preview) -> bool) {
+    let ok = wait_until(Duration::from_secs(5), || pred(&view_of(s, id).preview));
+    assert!(ok, "{why}");
+}
+
+/// Swap `agent`'s binary for a new file and tick until task `id` reads as upgradable.
+fn make_stale(s: &mut Supervisor, dir: &Path, agent: &str, id: u64) {
+    install_agent_stub(dir, &dir.join("bin"), agent);
+    assert_eq!(
+        view_of(s, id).upgrade.as_deref(),
+        Some(UPGRADE_AVAILABLE),
+        "the swap must mark the run stale"
+    );
+}
+
+/// Apply `Upgrade` for `id` and return the statuses it queued.
+fn upgrade_statuses(s: &mut Supervisor, id: u64) -> Vec<String> {
+    s.apply(Command::Upgrade { id });
+    s.drain()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Status(m) => Some(m),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tick until task `id` runs as `run`, failing if any snapshot on the way shows the row
+/// finished. Return the statuses queued meanwhile.
+fn tick_until_run(s: &mut Supervisor, id: u64, run: u32) -> Vec<String> {
+    let mut statuses = Vec::new();
+    let ok = wait_until(Duration::from_secs(5), || {
+        s.tick();
+        for e in s.drain() {
+            match e {
+                Event::Tasks(v) => {
+                    let t = v.iter().find(|t| t.id == id).expect("the row stays");
+                    assert!(
+                        !t.lifecycle.finished(),
+                        "a snapshot showed the terminated run: {:?}",
+                        t.lifecycle
+                    );
+                }
+                Event::Status(m) => statuses.push(m),
+                _ => {}
+            }
+        }
+        s.tasks.iter().any(|t| t.id == id && t.run == run)
+    });
+    assert!(ok, "task {id} never relaunched as run {run}");
+    statuses
+}
+
+/// Refuse `Upgrade`, changing nothing, for a literal task, a finished run, a run that is
+/// not stale, an unknown id, and an agent that is working, blocked, or has had a turn with
+/// no known session ID.
+#[test]
+fn upgrade_refuses_runs_that_are_not_stale_or_not_at_rest() {
+    let live = |s: &Supervisor, id: u64| {
+        s.tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.process.as_ref())
+            .filter(|p| p.finished.is_none() && !p.terminating())
+            .map(|p| p.pid())
+    };
+    let refused = |s: &mut Supervisor, case: &str, id: u64, want: &str| {
+        let before = live(s, id);
+        assert_eq!(upgrade_statuses(s, id), vec![want.to_string()], "{case}");
+        assert!(
+            s.upgrades.is_empty(),
+            "{case}: a refusal must queue nothing"
+        );
+        assert_eq!(
+            live(s, id),
+            before,
+            "{case}: a refusal must leave a live run running"
+        );
+    };
+
+    // Not stale, then finished, then literal, then unknown.
+    let dir = scratch("upgrade_refuse_rest");
+    let (mut s, id) = stub_fleet(&dir, "claude", None);
+    refused(&mut s, "not stale", id, "no upgrade available");
+    // Absolute: the stub context's `PATH` holds only the stub, so a bare `sleep` would
+    // exit 127 at once and race the refusal's own exit poll.
+    spawn(&mut s, "/bin/sleep 30", dir.to_path_buf());
+    let literal = spawned_id(&mut s);
+    make_stale(&mut s, &dir, "claude", id);
+    refused(&mut s, "literal", literal, "no upgrade available");
+    refused(&mut s, "unknown id", 999, "no upgrade available");
+    s.apply(Command::Kill { id });
+    wait_for_lifecycle(&mut s, id, Lifecycle::finished);
+    refused(&mut s, "finished", id, "no upgrade available");
+
+    let dir = scratch("upgrade_refuse_working");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("working"));
+    tick_until_preview_of(&mut s, id, "never reported working", |p| p.working);
+    make_stale(&mut s, &dir, "claude", id);
+    refused(
+        &mut s,
+        "working",
+        id,
+        "claude is working · upgrade when it's idle",
+    );
+
+    let dir = scratch("upgrade_refuse_blocked");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("blocked"));
+    tick_until_preview_of(&mut s, id, "never reported blocked", |p| {
+        p.rule == Some("osc7501:blocked")
+    });
+    make_stale(&mut s, &dir, "claude", id);
+    refused(
+        &mut s,
+        "blocked",
+        id,
+        "claude is blocked · upgrade when it's idle",
+    );
+
+    // omp has no session ID until its capture extension reports one; this stub never
+    // does, so a run that has had a turn cannot be resumed.
+    let dir = scratch("upgrade_refuse_no_id");
+    let (mut s, id) = stub_fleet(&dir, "omp", Some("turn"));
+    tick_until_preview_of(&mut s, id, "never reported working", |p| p.working);
+    s.apply(Command::Key {
+        id,
+        code: Key::Enter,
+        mods: Mods::default(),
+    });
+    tick_until_preview_of(&mut s, id, "never went idle", |p| !p.working);
+    make_stale(&mut s, &dir, "omp", id);
+    refused(
+        &mut s,
+        "no session ID",
+        id,
+        "omp has no session ID · use X then r",
+    );
+}
+
+/// Upgrade a stale claude at rest after a turn: terminate it, then relaunch the same row
+/// as the next run on the new binary, resuming the ID read from the live registry before
+/// termination (the stub deletes its record on SIGTERM). Never show the SIGTERM exit,
+/// keep the flagship mark, and refuse a second `U` while the first is pending.
+#[test]
+fn upgrade_relaunches_a_resting_agent_in_place_and_resumes_its_conversation() {
+    let dir = scratch("upgrade_resume");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("turn"));
+    s.apply(Command::Flagship { id: Some(id) });
+    s.apply(Command::Tag { id, on: true });
+    tick_until_preview_of(&mut s, id, "never reported working", |p| p.working);
+    s.apply(Command::Key {
+        id,
+        code: Key::Enter,
+        mods: Mods::default(),
+    });
+    tick_until_preview_of(&mut s, id, "never went idle", |p| !p.working);
+    stub_mode(&dir, None);
+    make_stale(&mut s, &dir, "claude", id);
+
+    // Hold the exit unlatched: no reap between the two requests.
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    assert!(s.tasks[0].process.as_ref().unwrap().terminating());
+    assert_eq!(
+        upgrade_statuses(&mut s, id),
+        vec!["upgrade already in progress".to_string()]
+    );
+
+    let statuses = tick_until_run(&mut s, id, 1);
+    assert_eq!(statuses, vec!["upgraded claude".to_string()]);
+    let t = view_of(&mut s, id);
+    assert!(!t.lifecycle.finished(), "the relaunch must be live");
+    assert_eq!(t.upgrade, None, "the relaunch runs the current binary");
+    assert!(t.flagship && t.tagged, "an upgrade keeps the row's marks");
+    assert_eq!(s.flagship, Some(id));
+    let p = s.tasks[0].process.as_ref().unwrap();
+    assert_eq!(
+        p.binary,
+        harness::BinaryIdentity::of(&dir.join("bin").join("claude"))
+    );
+    assert!(p.conversation, "a resumed run has a conversation");
+    assert!(s.upgrades.is_empty());
+
+    let argv = stub_argv(&dir, 2);
+    assert_eq!(argv.len(), 2, "{argv:#?}");
+    assert!(argv[0].starts_with("--session-id "), "{argv:#?}");
+    assert!(
+        argv[1].starts_with(&format!("--resume {STUB_REGISTRY_ID} ")),
+        "{argv:#?}"
+    );
+}
+
+/// Relaunch a run that never had a turn fresh, under a newly minted ID: a pinned claude
+/// with no transcript cannot be resumed.
+#[test]
+fn upgrade_relaunches_a_never_prompted_agent_fresh() {
+    let dir = scratch("upgrade_fresh");
+    let (mut s, id) = stub_fleet(&dir, "claude", None);
+    make_stale(&mut s, &dir, "claude", id);
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    tick_until_run(&mut s, id, 1);
+
+    let argv = stub_argv(&dir, 2);
+    assert_eq!(argv.len(), 2, "{argv:#?}");
+    let pin = |line: &str| {
+        line.strip_prefix("--session-id ")
+            .and_then(|rest| rest.split(' ').next())
+            .map(str::to_string)
+    };
+    let (old, new) = (pin(&argv[0]), pin(&argv[1]));
+    assert!(old.is_some() && new.is_some(), "{argv:#?}");
+    assert_ne!(old, new, "a fresh relaunch mints a new ID");
+    assert!(!argv[1].contains("--resume"), "{argv:#?}");
+}
+
+/// Escalate to SIGKILL after the grace when the agent ignores SIGTERM, then relaunch.
+#[test]
+fn upgrade_kills_an_agent_that_ignores_term_then_relaunches() {
+    let dir = scratch("upgrade_deaf");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("deaf"));
+    s.set_kill_grace(Duration::from_millis(100));
+    stub_mode(&dir, None);
+    make_stale(&mut s, &dir, "claude", id);
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    let statuses = tick_until_run(&mut s, id, 1);
+    assert_eq!(statuses, vec!["upgraded claude".to_string()]);
+    assert_eq!(stub_argv(&dir, 2).len(), 2);
+}
+
+/// Cancel a pending upgrade on `X`: the run ends finished and is never relaunched.
+#[test]
+fn kill_during_a_pending_upgrade_leaves_the_task_dead() {
+    let dir = scratch("upgrade_cancel");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("deaf"));
+    s.set_kill_grace(Duration::from_millis(100));
+    make_stale(&mut s, &dir, "claude", id);
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    s.apply(Command::Kill { id });
+    assert!(s.upgrades.is_empty(), "X voids the pending upgrade");
+    wait_for_lifecycle(&mut s, id, Lifecycle::finished);
+    // A later reap must not revive it either.
+    s.tick();
+    let _ = s.drain();
+    assert_eq!(s.tasks[0].run, 0);
+    assert_eq!(stub_argv(&dir, 1).len(), 1);
+    assert_eq!(
+        upgrade_statuses(&mut s, id),
+        vec!["no upgrade available".to_string()]
+    );
+}
+
 /// Tick once and return the flagship ids from the snapshot.
 fn flagship_ids(s: &mut Supervisor) -> Vec<u64> {
     snapshot(s)
