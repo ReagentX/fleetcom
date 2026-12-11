@@ -1368,6 +1368,15 @@ impl Supervisor {
         if current.is_none() || current == launched {
             return self.status(NO_UPGRADE);
         }
+        // Record the decided ID on the row before SIGTERM. Claude deletes its registry
+        // record as it exits, and `X` or shutdown drops `upgrades`, so for an ID only the
+        // registry held, this fallback is what `r`, a recovery snapshot, and a failed
+        // relaunch read. The capture still outranks it, but `current_resume_id` read the
+        // capture first, so any ID it holds is this one. A fresh intent must not erase a
+        // known ID.
+        if let Some(session) = &resume {
+            self.tasks[i].resume_id = Some(session.clone());
+        }
         self.upgrades.insert(id, PendingUpgrade { run, resume });
         if let Some(p) = &mut self.tasks[i].process {
             p.terminate();
@@ -1377,7 +1386,7 @@ impl Supervisor {
     /// Relaunch every pending upgrade whose run has exited, and drop those whose task was
     /// removed or rerun since. A run that exited on its own still relaunches: it was at
     /// rest and stale, which is what the user asked to replace. On failure, keep the
-    /// finished row for `r`, set to resume the conversation the upgrade decided on.
+    /// finished row for `r`.
     fn finish_upgrades(&mut self) {
         let tasks = &self.tasks;
         self.upgrades
@@ -1397,21 +1406,11 @@ impl Supervisor {
                 continue;
             };
             let agent = self.tasks[i].harness.map_or("task", |h| h.shape().0);
-            match self.relaunch(i, u.resume.clone()) {
+            match self.relaunch(i, u.resume) {
                 Ok(None) => self.status(format!("upgraded {agent}")),
                 Ok(Some(notice)) => self.status(format!("upgraded {agent}; {notice}")),
-                Err(e) => {
-                    // Leave `r` the conversation `upgrade` decided on. The exited run's
-                    // registry record is gone (claude deletes it on exit), so
-                    // `current_resume_id` would fall back to the spawn-time pin. The
-                    // capture file still outranks this fallback, but `upgrade` read the
-                    // capture first, so any ID it held then is this one. A fresh intent
-                    // must not erase a known ID.
-                    if let Some(session) = u.resume {
-                        self.tasks[i].resume_id = Some(session);
-                    }
-                    self.status(format!("upgrade failed: {e}"));
-                }
+                // `upgrade` left the decided ID on the row for `r`.
+                Err(e) => self.status(format!("upgrade failed: {e}")),
             }
         }
     }

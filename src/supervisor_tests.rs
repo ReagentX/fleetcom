@@ -2671,6 +2671,52 @@ fn kill_during_a_pending_upgrade_leaves_the_task_dead() {
     );
 }
 
+/// Keep the conversation `U` decided on when `X` cancels the upgrade: the stub's registry
+/// record, the only source of its ID, is gone by the time the run exits, so the row's
+/// fallback must already hold it for a recovery snapshot and for `r`.
+#[test]
+fn kill_during_a_pending_upgrade_keeps_the_decided_conversation() {
+    let dir = scratch("upgrade_cancel_resume");
+    let (mut s, id) = stub_fleet(&dir, "claude", Some("turn"));
+    tick_until_preview_of(&mut s, id, "never reported working", |p| p.working);
+    s.apply(Command::Key {
+        id,
+        code: Key::Enter,
+        mods: Mods::default(),
+    });
+    tick_until_preview_of(&mut s, id, "never went idle", |p| !p.working);
+    stub_mode(&dir, None);
+    make_stale(&mut s, &dir, "claude", id);
+
+    // Hold the stub's exit until its TERM trap has deleted the registry record.
+    let hold = dir.join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    let pid = s.tasks[0].process.as_ref().unwrap().pid().unwrap();
+    let record = dir.join(format!("claude-home/sessions/{pid}.json"));
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    assert!(
+        wait_until(Duration::from_secs(5), || !record.exists()),
+        "the stub never deleted its registry record"
+    );
+    s.apply(Command::Kill { id });
+    assert!(s.upgrades.is_empty(), "X voids the pending upgrade");
+    std::fs::remove_file(&hold).unwrap();
+    wait_for_lifecycle(&mut s, id, Lifecycle::finished);
+    assert_eq!(
+        s.tasks[0].current_resume_id().as_deref(),
+        Some(STUB_REGISTRY_ID),
+        "a snapshot must save the decided ID, not the launch pin"
+    );
+
+    s.apply(Command::Restart { id });
+    let argv = stub_argv(&dir, 2);
+    assert_eq!(argv.len(), 2, "{argv:#?}");
+    assert!(
+        argv[1].starts_with(&format!("--resume {STUB_REGISTRY_ID} ")),
+        "{argv:#?}"
+    );
+}
+
 /// Tick once and return the flagship ids from the snapshot.
 fn flagship_ids(s: &mut Supervisor) -> Vec<u64> {
     snapshot(s)
