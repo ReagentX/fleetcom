@@ -36,14 +36,15 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `g` | Assign the selected task to a group (through the group picker) |
 | `R` | Rename the selected task: a display name shown in place of the command |
 | `r` | Rerun a finished task or start a stopped one; resume the conversation for a managed agent |
+| `U` | [Upgrade](#upgrading-agents) an agent at rest marked `↑` and resume its conversation if it has one |
 | `X` | Kill a running task (`TERM`, then `KILL` after 2 s), or remove a finished or stopped one |
 | `w` | Save the current tasks as a session |
 | `o` | Load a saved session or a recovery snapshot (through the [session picker](#the-o-session-picker)) |
-| `?` | Open the [controls overlay](#the--controls-overlay) |
+| `?` | Open the [guide](#the--guide) for the key reference and glyph legend |
 | `q` (or `Ctrl-C`) | Disconnect from the daemon; under `--foreground`, quit and stop the tasks |
 | `Q` | Quit; kill the tasks and stop the daemon |
 
-![`fleetcom` controls overlay](img/controls.png)
+![`fleetcom` guide](img/guide.png)
 
 ### Status glyphs
 
@@ -53,12 +54,13 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `✻` | Running: producing output, no agent signal |
 | `∙` | Idle: running, but quiet |
 | `✓` | Completed, exit 0 |
-| `✗` | Completed, non-zero exit |
+| `✗` | Failed with a nonzero exit status |
 | ` ` | Stopped: restored from a [session](sessions.md) and not yet started |
 | `◆` | Tagged "in use" |
 | `⚑` | The [flagship](#the-flagship) |
+| `↑` | Upgradable. Fleetcom found a different executable on the launch `PATH` for this live managed task. Press `U` to [upgrade](#upgrading-agents), or use the new executable on the next [rerun](#rerunning-tasks) |
 
-Look for marks in the row's two leading columns, aligned left with `◆` before `⚑`.
+Look for marks in the row's two leading columns, aligned left with `◆` before `⚑`. Look for `↑` immediately before the age, as in `↑ 4m`.
 
 When you run an agent, look for `●` during an active turn and read the preview to see what a blocked agent needs, such as `awaiting approval`. Use either hand-typed commands or Agent-page launches for both indicators. Launch from the Agent page to add session resume on rerun.
 
@@ -120,6 +122,16 @@ On rerun, start the replacement in the same directory with the requesting client
 
 On rerun, the task's ID, `◆` tag, group, name, and spawn order are preserved; its clock and screen are reset. Under lifecycle sorting, the restarted task may be listed in another section. You can also rerun inside peek without closing the overlay.
 
+#### Upgrading agents
+
+Press uppercase `U` to upgrade a managed agent marked [`↑`](#status-glyphs). Fleetcom sends `TERM` to the agent and waits for it to exit before relaunching it with the binary now on the launch `PATH`. Fleetcom resumes the conversation if you launched the agent with a session ID to resume, if the agent has reported a turn, or if you opened an existing conversation in Claude or Omp during this run. Otherwise, it starts a fresh conversation.
+
+Fleetcom preserves the task's ID, `◆` tag, group, name, and `⚑` flagship mark without displaying the old process's exit. Look for `upgraded <agent>` on the status line after relaunch. You can also upgrade from peek and watch the agent return there.
+
+Read the status line if Fleetcom refuses an upgrade. To upgrade, select a managed task marked `↑` and wait until the agent is at rest. If the agent is in a turn (`●`) or waiting for an approval or answer (`blocked`), press `U` again once it is idle. Fleetcom also refuses an upgrade if it knows the agent has a conversation but has no session ID for it. Check peek for background work before upgrading. Fleetcom checks the agent's reported activity for upgrade eligibility, so it can terminate background work even when the agent appears idle, just as with `X` followed by `r`.
+
+Before terminating the agent for an upgrade, Fleetcom checks the launch `PATH` again. If it finds the original binary or no runnable replacement, it refuses the upgrade and clears `↑`. To force a restart, press `X`, wait for the agent to exit, then press `r`. Kill or remove the task to cancel a pending upgrade. If Fleetcom cannot relaunch the agent, it leaves the task finished and reports the reason on the status line. Press `r` to retry with the same conversation.
+
 #### Disconnecting and quitting
 
 Input meaning depends on the active surface. From the dashboard, press `q` or `Ctrl-C` to disconnect. A daemon and its tasks continue running, so you can reconnect with `fleetcom`. Under `--foreground`, the in-process core exits with the client and its tasks are terminated. While attached, `Ctrl-C` belongs to the child. In prompts and pickers, press `Esc` to cancel without disconnecting.
@@ -130,7 +142,7 @@ Press uppercase `Q` to stop the daemon and terminate each task's process group: 
 
 #### Grouping and tagging
 
-Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold and the rest dim. To its left, read the counts as `N running · N idle · N done`, followed by ` · N stopped` only while at least one stopped task is listed.
+Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, look for the active mode in bold. To its left, read nonzero tallies in [status glyph](#status-glyphs) order, as in `● 3  ✻ 1  ∙ 27  ✓ 3  ✗ 1`. Fleetcom counts each task under the same glyph it draws in the row, so it counts an agent working through a quiet spell under `●`. If you have stopped tasks, look for ` · N stopped` after the glyph tallies, or `N stopped` on its own. If you have upgradable tasks, look for `↑ N` last, after a wider gap. Fleetcom also counts those tasks under their status glyphs. With an empty dashboard, expect no tallies.
 
 - By state: In use / Running / Idle / Completed. After 10 s without output, a running task is grouped under Idle. Completed tasks are grouped in one section, with exit status marked `✓`/`✗`. Stopped tasks are placed in Completed as well, with a blank glyph and a blank age cell: no process has run under the row, so there is no launch, output, or exit time to measure from.
 - By dir: one section per working directory; the invocation directory first, then the remaining labels sorted without regard to case.
@@ -223,19 +235,21 @@ Press `o` to list saved [sessions](sessions.md), sorted by name ignoring case. U
 
 A recovery row is formatted as `<age> ago · <tasks> task(s) · <label>`: the file's age, its command count, and its stored label (normally `autosaved <timestamp>`). Press `Enter` to load the highlighted snapshot. A load confirmation and reminder to save are displayed in the status line. Press `w` to save the recovered fleet as a named session.
 
-## The `?` controls overlay
+## The `?` guide
 
-Use the two dashboard hints for common actions: `↑↓ select · enter attach · space peek · ? controls` and `❯ n run · @ dir · / find · s sort`. Press `?` for the expanded reference, including dashboard actions and the attached-mode background and flagship chords. With a flagship marked, look for `· Ctrl-] flagship` at the end of the first hint.
+Use the dashboard hints `↑↓ select · enter attach · space peek · ? guide` and `❯ n run · @ dir · / find · s sort` for common actions. Press `?` for the expanded key reference, including the attached-mode background and flagship chords. With a flagship marked, look for `· Ctrl-] flagship` at the end of the first hint.
 
 Bindings are grouped by purpose in a centered, non-scrolling box. Press `?`, `Esc`, or `q` to return to the dashboard, or `Ctrl-C` to disconnect. Other keys are ignored.
 
 `?` is Shift-`/`. Both event forms are accepted for this binding: `?`, or `/` with Shift. Press unmodified `/` for the [find palette](#the--find-palette).
 
-Bindings are arranged in two columns. At limited height, group headers are omitted first, then excess entries are clipped and counted as `+N more` on the bottom border. At narrow widths, each row is clipped to the box width.
+Read the bindings in two columns and look under Glyphs for the [status glyph legend](#status-glyphs). At limited height, Fleetcom tries the full guide without headings, then omits the entire legend if it needs more room. If the bindings still need more room, look for `+N more` on the bottom border for the number of hidden bindings. On a narrow terminal, Fleetcom clips each row to the box width.
 
 ## Peek
 
-Use peek to view the last screenful of the selected task in a centered box over the dashboard. Press `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, or `r` to rerun a finished task or start a stopped one. Press `Space`, `Esc`, or `q` to close peek. Press `'` to [jump to a tagged task by number](#task-organization).
+Use peek to view the last screenful of the selected task in a centered box over the dashboard. Press `↑`/`↓` (or `k`/`j`) to switch tasks, `Enter` to attach, `r` to rerun a finished task or start a stopped one, or `U` to [upgrade](#upgrading-agents) an upgradable agent. Press `Space`, `Esc`, or `q` to close peek. Press `'` to [jump to a tagged task by number](#task-organization).
+
+For an [upgradable](#status-glyphs) task, read `upgrade available` in the footer just before the `preview:` segment, and press `U` to upgrade it without closing peek.
 
 Read the source of the row's dashboard preview in the footer's `preview:` segment: `floor` (the last non-blank row of the live screen), `marker` (a full-screen program with no usable title), `title` (the child's window title), or `anchor/<rule>` (a recognized agent status, tagged with its matcher). On the alternate screen, expect any current title, normalized when its format is recognized. On the primary screen, expect a retained title only when recognized and normalized by the task's agent adapter; otherwise, expect `floor`. For screen matches, look for rules such as `claude:spinner` or `codex:approval-menu`. For OSC 7501 reports, look for `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, or `osc7501:error`. Give reported status precedence over every screen match; without a message in the report, use preview text from the next qualifying source.
 

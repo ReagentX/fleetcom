@@ -45,6 +45,7 @@ fn anchor(text: &str, rule: &'static str) -> Preview {
         rule: Some(rule),
         frozen: false,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -64,6 +65,7 @@ fn title(text: &str) -> Preview {
         rule: None,
         frozen: false,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -75,6 +77,7 @@ fn floor(text: &str) -> Preview {
         rule: None,
         frozen: false,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -86,6 +89,7 @@ fn frozen(text: &str) -> Preview {
         rule: None,
         frozen: true,
         working: false,
+        awaits_user: false,
     }
 }
 
@@ -140,6 +144,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("dashboard".to_string()),
             name: Some("Dashboard Refine".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: anchor(
                 "Scope small fixes for dashboard and CLI",
                 "claude:action-row",
@@ -158,6 +163,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("dashboard".to_string()),
             name: Some("Summary Refine".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: working(
                 "Fable 5.1 (high) · Inferring… · thinking with high effort",
                 "claude:spinner",
@@ -176,6 +182,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("dashboard".to_string()),
             name: Some("Grok Language".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: working("Grok 4.7 (xhigh) · Responding…", "grok:spinner"),
             started_ago: Some(mins(12)),
             quiet_ago: Some(secs(4)),
@@ -191,6 +198,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("dashboard".to_string()),
             name: Some("Codex Language".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: anchor(CODEX_LANGUAGE, "codex:working"),
             started_ago: Some(mins(18)),
             quiet_ago: Some(secs(2)),
@@ -206,6 +214,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("dashboard".to_string()),
             name: Some("Codex Review".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: anchor(CODEX_REVIEW, "codex:working"),
             started_ago: Some(mins(24)),
             quiet_ago: Some(secs(6)),
@@ -221,6 +230,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Ok,
+            upgrade: None,
             preview: frozen(FLEETCOM_TESTS),
             started_ago: Some(mins(2)),
             quiet_ago: None,
@@ -236,6 +246,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Failed,
+            upgrade: None,
             preview: frozen(FLEETCOM_CLIPPY),
             started_ago: Some(mins(5)),
             quiet_ago: None,
@@ -247,10 +258,12 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             cwd: dirs.home.clone(),
             tagged: false,
             flagship: false,
-            managed: false,
+            // Reserve two columns from the short preview for the upgrade mark.
+            managed: true,
             group: Some("desktop".to_string()),
             name: Some("claude agents".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: Some("upgrade available".to_string()),
             preview: title("2 awaiting input · claude agents"),
             started_ago: Some(mins(63)),
             quiet_ago: Some(secs(9)),
@@ -266,6 +279,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("desktop".to_string()),
             name: Some("Zellij".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: title("Desktop ¦ Utility"),
             started_ago: Some(mins(126)),
             quiet_ago: Some(secs(4)),
@@ -281,6 +295,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: None,
             name: None,
             lifecycle: Lifecycle::Idle,
+            upgrade: None,
             preview: floor(">>>"),
             started_ago: Some(mins(48)),
             quiet_ago: Some(mins(41)),
@@ -296,6 +311,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("desktop".to_string()),
             name: None,
             lifecycle: Lifecycle::Ok,
+            upgrade: None,
             preview: frozen("Already up-to-date."),
             started_ago: Some(mins(14)),
             quiet_ago: None,
@@ -311,6 +327,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("turret".to_string()),
             name: Some("Game Infra Review".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: title("Turret Game Codebase Organization and Ex… - grok"),
             started_ago: Some(mins(8)),
             quiet_ago: Some(secs(5)),
@@ -322,10 +339,12 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             cwd: dirs.turret.clone(),
             tagged: false,
             flagship: false,
-            managed: false,
+            // Reserve two columns from the short preview for the upgrade mark.
+            managed: true,
             group: Some("turret".to_string()),
             name: Some("Missile Nerf".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: Some("upgrade available".to_string()),
             // omp has no anchor tier: the primary-screen title tier renders
             // the conversation label omp announces, with no model prefix.
             preview: title("Tuning missile damage falloff"),
@@ -343,6 +362,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("turret".to_string()),
             name: Some("EMP Nerf".to_string()),
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             // At its prompt: the primary-screen title tier renders the
             // conversation label omp announces as `π > <label>`.
             preview: title("EMP arc balance pass"),
@@ -360,6 +380,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Ok,
+            upgrade: None,
             preview: frozen(CRABAPPLE_TESTS),
             started_ago: Some(mins(18)),
             quiet_ago: None,
@@ -375,6 +396,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Ok,
+            upgrade: None,
             preview: frozen(CRABSTEP_TESTS),
             started_ago: Some(mins(22)),
             quiet_ago: None,
@@ -390,6 +412,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: None,
             name: None,
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: anchor(
                 "Opus 5.5 (high) · Review GitHub issue 780",
                 "claude:action-row",
@@ -408,6 +431,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Ok,
+            upgrade: None,
             preview: frozen(IMESSAGE_TESTS),
             started_ago: Some(mins(20)),
             quiet_ago: None,
@@ -423,6 +447,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Ok,
+            upgrade: None,
             preview: frozen(LOGRIA_TESTS),
             started_ago: Some(mins(32)),
             quiet_ago: None,
@@ -438,6 +463,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Active,
+            upgrade: None,
             preview: floor(LOGRIA_WATCH),
             started_ago: Some(secs(45)),
             quiet_ago: Some(secs(2)),
@@ -453,6 +479,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             group: Some("tests".to_string()),
             name: None,
             lifecycle: Lifecycle::Idle,
+            upgrade: None,
             preview: floor(LOGRIA_DOC),
             started_ago: Some(mins(28)),
             quiet_ago: Some(mins(26)),
@@ -659,11 +686,11 @@ fn write_readme_screenshot_fixtures() {
     app.selected_id = Some(4);
     std::fs::write(out_dir.join("groups.ansi"), frame(&mut app)).unwrap();
 
-    // Controls overlay on the directory-grouped fixture.
+    // Open the guide over the directory-grouped dashboard.
     let mut app = fixture_app(&dirs, GroupMode::Dir, live_fleet(&dirs));
     app.selected_id = Some(4);
-    app.mode = Mode::Controls;
-    std::fs::write(out_dir.join("controls.ansi"), frame(&mut app)).unwrap();
+    app.mode = Mode::Guide;
+    std::fs::write(out_dir.join("guide.ansi"), frame(&mut app)).unwrap();
 
     // Agent page over the directory-grouped fixture: `n`, then Tab, with every
     // supported agent installed and the first row highlighted. The selected

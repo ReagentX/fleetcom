@@ -241,6 +241,7 @@ fn view(id: u64, cwd: PathBuf, tagged: bool, group: Option<&str>) -> TaskView {
         group: group.map(str::to_string),
         name: None,
         lifecycle: Lifecycle::Active,
+        upgrade: None,
         preview: Preview::floor(String::new()),
         started_ago: Some(Duration::ZERO),
         quiet_ago: Some(Duration::ZERO),
@@ -847,19 +848,19 @@ fn state_mode_ordering_survives_the_row_key_split() {
     );
 }
 
-/// Count stopped rows in the header only when one exists; otherwise, show only
-/// the running, idle, and done counts.
+/// Add a stopped tally after the glyph tallies only when the fleet has stopped tasks.
+/// With no tasks, show only the name and grouping strip.
 #[test]
 fn header_counts_stopped_rows_only_when_present() {
     let mut app = App::new_local(30, 100);
+    let frame = painted(&mut app);
+    assert!(frame.contains("  fleetcom      by "), "{frame:?}");
+
     let dir = app.invocation_dir.clone();
     app.views = vec![view(1, dir.clone(), false, None)];
     app.resolve_selection();
     let frame = painted(&mut app);
-    assert!(
-        frame.contains("1 running · 0 idle · 0 done      by"),
-        "{frame:?}"
-    );
+    assert!(frame.contains("  fleetcom   ✻ 1      by "), "{frame:?}");
 
     app.views.push(TaskView {
         lifecycle: Lifecycle::Stopped,
@@ -869,7 +870,7 @@ fn header_counts_stopped_rows_only_when_present() {
     });
     let frame = painted(&mut app);
     assert!(
-        frame.contains("1 running · 0 idle · 0 done · 1 stopped      by"),
+        frame.contains("  fleetcom   ✻ 1 · 1 stopped      by "),
         "{frame:?}"
     );
 }
@@ -910,6 +911,52 @@ fn stopped_row_is_finished_for_every_client_gate() {
     assert_eq!(
         *sent.lock().unwrap(),
         vec![Command::Restart { id: 1 }, Command::Remove { id: 1 }]
+    );
+}
+
+/// Send `Upgrade` on `U` with an eligible selection from the dashboard or peek.
+/// Keep peek open. For an ineligible selection, report the reason locally.
+/// With no selection, ignore `U`.
+#[test]
+fn upgrade_key_sends_upgrade_for_an_upgradable_selection() {
+    let mut app = App::new_local(30, 100);
+    let dir = app.invocation_dir.clone();
+    let stale = TaskView {
+        managed: true,
+        upgrade: Some("upgrade available".into()),
+        ..view(1, dir.clone(), false, None)
+    };
+    app.views = vec![stale, view(2, dir, false, None)];
+    let sent = app.record_sends();
+
+    app.selected_id = None;
+    app.hit(key(KeyCode::Char('U')));
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "no selection sends nothing"
+    );
+    assert_eq!(app.status, None);
+
+    app.selected_id = Some(2);
+    app.hit(key(KeyCode::Char('U')));
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "a current run sends nothing"
+    );
+    assert_eq!(app.status.as_deref(), Some("no upgrade available"));
+
+    app.selected_id = Some(1);
+    app.hit(key(KeyCode::Char('U')));
+    app.mode = Mode::Peek;
+    app.hit(key(KeyCode::Char('U')));
+    assert_eq!(
+        app.mode,
+        Mode::Peek,
+        "peek stays open to watch the agent return"
+    );
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![Command::Upgrade { id: 1 }, Command::Upgrade { id: 1 }]
     );
 }
 
@@ -2745,7 +2792,7 @@ fn find_paste_filters_the_candidates() {
     assert_eq!(app.find_candidates, vec![2]);
 }
 
-// --- `?` controls overlay -----------------------------------------------
+// --- `?` guide -----------------------------------------------------------
 
 /// Highlight rows swap reverse video for a bright-black background while the
 /// host terminal is unfocused.
@@ -2785,7 +2832,7 @@ fn unfocused_terminal_mutes_the_highlight_rows() {
 /// Open the overlay for either Shift-`/` event: `?` or `/` with Shift.
 /// Close it with either event form, `Esc`, or `q`.
 #[test]
-fn controls_overlay_opens_on_question_and_closes_on_question_esc_q() {
+fn guide_overlay_opens_on_question_and_closes_on_question_esc_q() {
     let mut app = App::new_local(30, 100);
     let chords = [key(KeyCode::Char('?')), shift(KeyCode::Char('/'))];
     for open in chords {
@@ -2796,14 +2843,14 @@ fn controls_overlay_opens_on_question_and_closes_on_question_esc_q() {
             key(KeyCode::Char('q')),
         ] {
             app.on_key_dashboard(open);
-            assert_eq!(app.mode, Mode::Controls, "{open:?} must open the overlay");
-            app.on_key_controls(close);
+            assert_eq!(app.mode, Mode::Guide, "{open:?} must open the overlay");
+            app.on_key_guide(close);
             assert_eq!(app.mode, Mode::Dashboard, "{close:?} must close it");
         }
     }
 }
 
-/// Open controls on Shift-`/`, and the find palette on unmodified `/`.
+/// Open the guide on Shift-`/`, and the find palette on unmodified `/`.
 #[test]
 fn plain_slash_still_opens_the_find_palette() {
     let mut app = App::new_local(30, 100);
@@ -2813,65 +2860,67 @@ fn plain_slash_still_opens_the_find_palette() {
     assert_eq!(app.mode, Mode::Find);
 }
 
-/// Dashboard bindings are inert while the controls overlay is open.
+/// Ignore dashboard bindings while the guide is open.
 #[test]
-fn controls_overlay_ignores_dashboard_keys() {
+fn guide_overlay_ignores_dashboard_keys() {
     let mut app = App::new_local(30, 100);
     let inv = app.invocation_dir.clone();
     app.spawn_in("sleep 5", &inv);
 
     app.on_key_dashboard(key(KeyCode::Char('?')));
-    app.on_key_controls(key(KeyCode::Char('m')));
-    app.on_key_controls(key(KeyCode::Char('n')));
+    app.on_key_guide(key(KeyCode::Char('m')));
+    app.on_key_guide(key(KeyCode::Char('n')));
     app.pump();
-    assert_eq!(app.mode, Mode::Controls, "neither key closes the overlay");
+    assert_eq!(app.mode, Mode::Guide, "neither key closes the overlay");
     assert!(!app.views[0].tagged, "m must not reach the task");
     assert!(app.input.as_str().is_empty(), "n must not open the prompt");
 
-    app.on_key_controls(key(KeyCode::Esc));
+    app.on_key_guide(key(KeyCode::Esc));
     app.on_key_dashboard(key(KeyCode::Char('m')));
     app.pump();
     assert!(app.views[0].tagged);
 }
 
-/// A 30-row terminal shows the group headings.
+/// Show group headings and the glyph legend at 31 rows.
 #[test]
-fn controls_overlay_groups_its_entries_when_the_terminal_is_tall() {
-    let mut app = App::new_local(30, 100);
+fn guide_overlay_groups_its_entries_when_the_terminal_is_tall() {
+    let mut app = App::new_local(31, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
-    assert!(f.contains("┌─ controls "), "{f:?}");
+    assert!(f.contains("┌─ guide "), "{f:?}");
     assert!(f.contains("Navigate"), "{f:?}");
+    assert!(f.contains("Glyphs"), "{f:?}");
     assert!(f.contains("w         save session"), "{f:?}");
     assert!(f.contains("? esc close"), "{f:?}");
 }
 
-/// At 20 rows, the flat layout preserves every entry by dropping headings.
+/// At 20 rows, keep every key by dropping headings and the legend.
 #[test]
-fn controls_overlay_drops_the_group_headers_before_any_entry() {
+fn guide_overlay_drops_the_group_headers_before_any_entry() {
     let mut app = App::new_local(20, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
     assert!(!f.contains("Navigate"), "the headers go first: {f:?}");
+    assert!(!f.contains("exit 0"), "the legend goes next: {f:?}");
     assert!(
         f.contains("w         save session"),
         "no entry is hidden: {f:?}"
     );
 }
 
-/// At 12 rows, show twelve of 22 controls and report ten hidden entries.
+/// At 12 rows, show twelve of 23 keys and report eleven hidden entries.
 #[test]
-fn controls_overlay_reports_clipped_entries_on_its_border() {
+fn guide_overlay_reports_clipped_entries_on_its_border() {
     let mut app = App::new_local(12, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
-    assert!(f.contains("? esc close · +10 more"), "{f:?}");
+    assert!(f.contains("? esc close · +11 more"), "{f:?}");
     assert!(!f.contains("save session"), "the tail is clipped: {f:?}");
 }
 
 /// Foreground has no daemon to leave running, so `q` is labeled quit.
 #[test]
-fn controls_overlay_names_the_foreground_exit_a_quit() {
+fn guide_overlay_names_the_foreground_exit_a_quit() {
     let mut app = App::new_local(30, 100);
     app.on_key_dashboard(key(KeyCode::Char('?')));
     let f = painted(&mut app);
@@ -2884,14 +2933,14 @@ fn controls_overlay_names_the_foreground_exit_a_quit() {
     assert!(f.contains("q         detach"), "{f:?}");
 }
 
-/// Dashboard hint rows show common actions and link to the controls overlay.
+/// List common actions and the guide binding in the dashboard hints.
 #[test]
 fn dashboard_hints_defer_the_long_tail_to_the_overlay() {
     let mut app = App::new_local(30, 100);
     let f = painted(&mut app);
     assert!(f.contains("  ❯ n run · @ dir · / find · s sort"), "{f:?}");
     assert!(
-        f.contains("  ↑↓ select · enter attach · space peek · ? controls"),
+        f.contains("  ↑↓ select · enter attach · space peek · ? guide"),
         "{f:?}"
     );
     assert!(
@@ -4866,7 +4915,7 @@ fn ctrl_bracket_in_scrollback_is_not_forwarded() {
     );
 }
 
-/// Do not navigate or change the mark in prompts, Controls, or Disconnected.
+/// Do not navigate or change the mark in prompts, Guide, or Disconnected.
 /// Ignore the chord to preserve prompt input; accept `]` only as text or ignore it.
 #[test]
 fn flagship_keys_ignored_outside_navigation_modes() {
@@ -4879,7 +4928,7 @@ fn flagship_keys_ignored_outside_navigation_modes() {
         Mode::SaveSession,
         Mode::Rename(a),
         Mode::LoadSession,
-        Mode::Controls,
+        Mode::Guide,
         Mode::Disconnected,
     ];
     for mode in modes {

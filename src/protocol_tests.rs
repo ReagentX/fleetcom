@@ -38,6 +38,7 @@ fn command_round_trips() {
         Command::Kill { id: 7 },
         Command::Remove { id: 3 },
         Command::Restart { id: 4 },
+        Command::Upgrade { id: 6 },
         Command::Tag { id: 2, on: true },
         Command::Flagship { id: Some(2) },
         Command::Flagship { id: None },
@@ -177,9 +178,10 @@ fn command_round_trips() {
             Command::Shutdown => 17,
             Command::Flagship { .. } => 18,
             Command::SpawnAgent { .. } => 19,
+            Command::Upgrade { .. } => 20,
         }
     }
-    let mut seen = [false; 20];
+    let mut seen = [false; 21];
     for c in cases {
         seen[variant_index(&c)] = true;
         let (k, p) = encode_command(&c);
@@ -373,6 +375,7 @@ fn tv(id: u64) -> TaskView {
         group: None,
         name: None,
         lifecycle: Lifecycle::Ok,
+        upgrade: None,
         preview: Preview::floor(String::new()),
         started_ago: Some(Duration::from_millis(0)),
         quiet_ago: None,
@@ -404,6 +407,8 @@ fn mistyped_event_members_are_rejected() {
         r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"group":5}]}"#,
         // A present name must be a string.
         r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"name":5}]}"#,
+        // Reject an upgrade notice of the wrong type.
+        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"upgrade":true}]}"#,
         r#"{"t":"tasks","tasks":["flat"]}"#,
         // Numeric member in `names`.
         r#"{"t":"sessions","names":["ok",5]}"#,
@@ -438,12 +443,14 @@ fn tasks_round_trip() {
             group: Some("x".into()),
             name: Some("editor".into()),
             lifecycle: Lifecycle::Idle,
+            upgrade: Some("upgrade available".into()),
             preview: Preview {
                 text: "~ line".into(),
                 source: PreviewSource::Title,
                 rule: None,
                 frozen: false,
                 working: false,
+                awaits_user: false,
             },
             started_ago: Some(Duration::from_millis(4200)),
             quiet_ago: Some(Duration::from_millis(700)),
@@ -539,6 +546,34 @@ fn tasks_frame_label_keys_are_optional() {
             Some(Event::Tasks(v)) => assert_eq!(labels(&v), expected, "frame was {labelled}"),
             other => panic!("expected tasks event, got {other:?}"),
         }
+    }
+}
+
+/// When set, send `upgrade` with the daemon's exact wording. Decode a missing or
+/// null key as `None`.
+#[test]
+fn tasks_frame_upgrade_key_is_optional_text() {
+    let (k, p) = encode_event(&Event::Tasks(vec![tv(1)]));
+    let bare = String::from_utf8(p).unwrap();
+    assert!(!bare.contains("upgrade"), "frame was {bare}");
+    let nulled = bare.replace("\"started_ms\":0", "\"started_ms\":0,\"upgrade\":null");
+    assert_eq!(
+        decode_event(k, nulled.as_bytes()),
+        Some(Event::Tasks(vec![tv(1)]))
+    );
+
+    for text in ["upgrade available", "upgrade pending: reason"] {
+        let tasks = Event::Tasks(vec![TaskView {
+            upgrade: Some(text.into()),
+            ..tv(1)
+        }]);
+        let (k, p) = encode_event(&tasks);
+        let s = std::str::from_utf8(&p).unwrap();
+        assert!(
+            s.contains(&format!("\"upgrade\":\"{text}\"")),
+            "frame was {s}"
+        );
+        assert_eq!(decode_event(k, &p), Some(tasks));
     }
 }
 
@@ -682,11 +717,12 @@ fn preview_source_and_frozen_round_trip() {
     );
     assert_eq!(decode_event(k, &p), Some(tasks));
 
-    // Encoding omits the process-local matcher rule.
+    // Omit the process-local matcher rule and dialog flag from the encoded preview.
     let ruled = Event::Tasks(vec![TaskView {
         preview: Preview {
             source: PreviewSource::Anchor,
             rule: Some("claude-status"),
+            awaits_user: true,
             ..base.preview.clone()
         },
         ..base
@@ -701,6 +737,10 @@ fn preview_source_and_frozen_round_trip() {
         Some(Event::Tasks(v)) => {
             assert_eq!(v[0].preview.source, PreviewSource::Anchor);
             assert_eq!(v[0].preview.rule, None, "rule must stay daemon-side");
+            assert!(
+                !v[0].preview.awaits_user,
+                "awaits_user must stay daemon-side"
+            );
         }
         other => panic!("expected tasks event, got {other:?}"),
     }
@@ -899,6 +939,30 @@ fn flagship_wire_form() {
     for json in [
         r#"{"t":"flagship","id":"5"}"#, // id must be a number
         r#"{"t":"flagship","id":-1}"#,  // id must be unsigned
+    ] {
+        assert_eq!(
+            decode_command(KIND_CONTROL, json.as_bytes()),
+            None,
+            "should reject {json}"
+        );
+    }
+}
+
+/// Encode the upgrade target as a bare unsigned ID. Reject missing, null, signed,
+/// and string values.
+#[test]
+fn upgrade_wire_form() {
+    let (k, p) = encode_command(&Command::Upgrade { id: 5 });
+    assert_eq!(k, KIND_CONTROL);
+    assert_eq!(
+        std::str::from_utf8(&p).unwrap(),
+        r#"{"t":"upgrade","id":5}"#
+    );
+    for json in [
+        r#"{"t":"upgrade"}"#,
+        r#"{"t":"upgrade","id":null}"#,
+        r#"{"t":"upgrade","id":-1}"#,
+        r#"{"t":"upgrade","id":"5"}"#,
     ] {
         assert_eq!(
             decode_command(KIND_CONTROL, json.as_bytes()),

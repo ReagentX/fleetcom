@@ -24,7 +24,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::Read,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -78,6 +78,14 @@ pub trait Harness: Sync {
     /// without an injected capture channel.
     fn parse_capture(&self, _payload: &str, _pid: Option<u32>) -> Option<String> {
         None
+    }
+
+    /// Whether the agent confirmed in `payload` that it opened an existing conversation.
+    /// Validate `payload` for `pid` as in [`parse_capture`](Self::parse_capture).
+    /// A confirmed conversation is resumable even before a turn in the current process.
+    /// Default to `false` because we need evidence of a transcript in addition to an ID.
+    fn opened_conversation(&self, _payload: &str, _pid: Option<u32>) -> bool {
+        false
     }
 
     /// Read the current session ID from the tool's on-disk registry. `pid`,
@@ -178,6 +186,39 @@ pub fn find_on_path(program: &str, path: &OsStr) -> Option<PathBuf> {
 /// Whether `path` is a regular file with any execute bit, following symlinks.
 fn executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Identity of the executable at the end of a binary's symlink chain.
+///
+/// Canonicalize the path because agents can install executables in versioned directories
+/// and link to them from `PATH`. Claude can rewrite its symlink with the same target,
+/// so use the target's metadata. Compare the entire identity to catch replacements at
+/// the same path. An installer can change the inode, mtime, or length there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryIdentity {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
+}
+
+impl BinaryIdentity {
+    /// Resolve `path` through every symlink and stat the final file. Return `None` on any
+    /// I/O error, including a missing file or a dangling link.
+    pub fn of(path: &Path) -> Option<Self> {
+        let path = fs::canonicalize(path).ok()?;
+        let m = fs::metadata(&path).ok()?;
+        Some(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            len: m.len(),
+            path,
+        })
+    }
 }
 
 /// Select a display-only summary adapter by the basename of the command's first
@@ -504,6 +545,51 @@ mod tests {
             Some(b.join("claude")),
             "the absolute component behind them still resolves"
         );
+    }
+
+    /// Distinguish the file reached through a symlink chain after retargeting a link,
+    /// renaming over the target, or rewriting it in place. Return no identity for a
+    /// missing file or dangling link.
+    #[test]
+    fn binary_identity_tracks_the_resolved_file() {
+        use crate::testutil::{temp, write_executable};
+        use std::os::unix::fs::symlink;
+        let dir = temp("binary_identity");
+        let (v1, v2) = (dir.join("v1"), dir.join("v2"));
+        write_executable(&v1, "echo one");
+        write_executable(&v2, "echo two");
+        let id = |p: &Path| BinaryIdentity::of(p).expect("an existing file has an identity");
+
+        assert_eq!(id(&v1), id(&v1), "the same file");
+        assert_ne!(id(&v1), id(&v2), "a different file");
+
+        // Two links deep, as codex's `bin/codex` → `current/…` → `releases/<v>/…`.
+        let (link, outer) = (dir.join("link"), dir.join("outer"));
+        symlink(&v1, &link).unwrap();
+        symlink(&link, &outer).unwrap();
+        assert_eq!(id(&outer), id(&v1), "a chain resolves to its final file");
+
+        // Retarget the inner link by renaming a replacement over it.
+        let staged = dir.join("staged");
+        symlink(&v2, &staged).unwrap();
+        fs::rename(&staged, &link).unwrap();
+        assert_eq!(id(&outer), id(&v2), "a retargeted link");
+
+        // Rename a new file over the target to change the inode at the same path.
+        let before = id(&v2);
+        let fresh = dir.join("fresh");
+        write_executable(&fresh, "echo two");
+        fs::rename(&fresh, &v2).unwrap();
+        assert_ne!(id(&v2), before, "a file renamed over the target");
+
+        // Rewrite in place to change the length at the same path and inode.
+        let before = id(&v2);
+        write_executable(&v2, "echo two, rewritten");
+        assert_ne!(id(&v2), before, "the same path rewritten");
+
+        assert_eq!(BinaryIdentity::of(&dir.join("missing")), None);
+        fs::remove_file(&v2).unwrap();
+        assert_eq!(BinaryIdentity::of(&outer), None, "a dangling chain");
     }
 
     /// List only registered words, in registry order, regardless of `PATH` order. Return an

@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    harness::summary::{AWAITING_APPROVAL, rule_reports_working},
+    harness::summary::{AWAITING_APPROVAL, RuleState, rule_awaits_user, rule_reports_working},
     protocol::{Preview, PreviewSource},
     terminal::program_status::{Kind, ProgramStatus, State},
 };
@@ -62,11 +62,11 @@ pub trait SummaryAdapter: Sync {
         None
     }
 
-    /// Return normalized title text and a flag indicating whether the agent is working
-    /// on a turn. If no adapter recognizes a title on the alternate screen, keep the
-    /// captured title verbatim and set `working` to `false`. On the primary screen,
+    /// Return normalized title text and classify the agent's activity as for an anchor
+    /// rule. If no adapter recognizes a title on the alternate screen, keep
+    /// the captured title verbatim as [`RuleState::Other`]. On the primary screen,
     /// ignore an unrecognized retained title and continue the cascade.
-    fn normalize_title(&self, _title: &str) -> Option<(String, bool)> {
+    fn normalize_title(&self, _title: &str) -> Option<(String, RuleState)> {
         None
     }
 }
@@ -102,6 +102,7 @@ fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> P
         rule: Some(rule),
         frozen: false,
         working: status.state == State::Working,
+        awaits_user: matches!(status.state, State::Blocked(_)),
     }
 }
 
@@ -156,6 +157,7 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
                 frozen: false,
                 // Keep `working` false for an unclassified rule.
                 working: rule_reports_working(rule).unwrap_or(false),
+                awaits_user: rule_awaits_user(rule),
             };
         }
     }
@@ -166,16 +168,10 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
             // preview. Capture itself remains program-agnostic. Keep Title and
             // no rule ID: normalization does not make a title an anchor match.
             Some(text) => {
-                let (text, working) = adapter
+                let (text, state) = adapter
                     .and_then(|a| a.normalize_title(text))
-                    .unwrap_or_else(|| (text.to_string(), false));
-                Preview {
-                    text,
-                    source: PreviewSource::Title,
-                    rule: None,
-                    frozen: false,
-                    working,
-                }
+                    .unwrap_or_else(|| (text.to_string(), RuleState::Other));
+                titled(text, state)
             }
             None => Preview {
                 text: MARKER.to_string(),
@@ -183,6 +179,7 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
                 rule: None,
                 frozen: false,
                 working: false,
+                awaits_user: false,
             },
         };
     }
@@ -190,20 +187,26 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
     // it. Require adapter recognition instead of rendering it verbatim.
     if let Some(a) = adapter
         && let Some(title) = screen.primary_title()
-        && let Some((text, working)) = a.normalize_title(title)
+        && let Some((text, state)) = a.normalize_title(title)
     {
-        return Preview {
-            text,
-            source: PreviewSource::Title,
-            rule: None,
-            frozen: false,
-            working,
-        };
+        return titled(text, state);
     }
     // An indented status line can remain as the idle floor. Trim only the display
     // candidate: the emulator row must remain verbatim in `live_floor` for
     // teardown-snapshot comparison.
     Preview::floor(screen.live_floor().trim_start().to_string())
+}
+
+/// Build a Title-tier preview from normalized `text` and inferred agent `state`.
+fn titled(text: String, state: RuleState) -> Preview {
+    Preview {
+        text,
+        source: PreviewSource::Title,
+        rule: None,
+        frozen: false,
+        working: state == RuleState::Working,
+        awaits_user: state == RuleState::AwaitsUser,
+    }
 }
 
 /// Per-task preview resolution state. Reset this state when replacing the `Task` on
@@ -246,6 +249,11 @@ impl PreviewState {
     /// Whether the preview froze: the caller's once-per-life finalize gate.
     pub fn finalized(&self) -> bool {
         self.rendered.frozen
+    }
+
+    /// The last preview committed for display on the dashboard.
+    pub fn rendered(&self) -> &Preview {
+        &self.rendered
     }
 
     /// Resolve the rendered preview against the current screen. Use the supplied
@@ -347,8 +355,9 @@ impl PreviewState {
                 .is_some_and(|snapshot| screen.live_floor() == snapshot);
         if alt_torn_down_at_exit {
             self.rendered.frozen = true;
-            // The child has exited, so clear `working`.
+            // The child has exited, so clear `working` and `awaits_user`.
             self.rendered.working = false;
+            self.rendered.awaits_user = false;
             return;
         }
         let mut fin = screen_cascade(screen, adapter);
@@ -358,8 +367,9 @@ impl PreviewState {
             fin = screen_cascade(screen, None);
         }
         fin.frozen = true;
-        // The child has exited, so clear `working`.
+        // The child has exited, so clear `working` and `awaits_user`.
         fin.working = false;
+        fin.awaits_user = false;
         self.rendered = fin;
     }
 }
@@ -543,8 +553,13 @@ mod tests {
 
         /// Accept every title so rank tests can exercise the primary-title
         /// tier without a CLI-specific grammar.
-        fn normalize_title(&self, title: &str) -> Option<(String, bool)> {
-            Some((title.to_string(), self.title_working))
+        fn normalize_title(&self, title: &str) -> Option<(String, RuleState)> {
+            let state = if self.title_working {
+                RuleState::Working
+            } else {
+                RuleState::Other
+            };
+            Some((title.to_string(), state))
         }
     }
 

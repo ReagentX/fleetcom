@@ -26,8 +26,9 @@ use crate::{
     core::{Wake, Waker},
     emulator::{ClipboardStores, Emulator},
     input,
-    preview::PreviewState,
+    preview::{PreviewState, ScreenFacts},
     protocol::{Key, Lifecycle, Mods, MouseKind, Preview, ScrollAction, env_get},
+    terminal::program_status::State,
 };
 
 /// Maximum bytes admitted to one task's writer queue but not yet written to the
@@ -121,9 +122,17 @@ pub struct Process {
     pub harness_home: Option<PathBuf>,
     /// Capture path allocated for this run.
     pub capture_file: Option<PathBuf>,
+    /// Identity of the executable at launch. Use `None` for a literal run or if we
+    /// could not identify the file. Report staleness only with a known identity.
+    pub binary: Option<crate::harness::BinaryIdentity>,
     /// Dashboard-preview resolution state for this run. Reset on rerun by
     /// replacing the whole `Process`.
     preview: PreviewState,
+    /// Whether we launched the agent to resume a conversation or resolved a working
+    /// preview (`●`) at least once. This includes turns inferred from the screen.
+    /// For turns observed independently of preview resolution, see
+    /// [`Process::has_conversation`].
+    pub conversation: bool,
     /// Wall-clock spawn time used to validate the Claude PID registry record.
     pub spawned_at: SystemTime,
     exit_code: Option<i32>,
@@ -292,6 +301,22 @@ impl Task {
         self.resume_id.clone()
     }
 
+    /// Whether we know of a conversation in the current run. Check whether we launched
+    /// it to resume one or observed a turn (see [`Process::has_conversation`]). Also
+    /// check the capture because the user can open an existing conversation with
+    /// `/resume` in Claude or Omp before running a turn.
+    pub fn has_conversation(&self) -> bool {
+        let Some(p) = &self.process else {
+            return false;
+        };
+        p.has_conversation()
+            || self
+                .harness
+                .zip(p.capture_file.as_ref())
+                .and_then(|(h, path)| Some((h, std::fs::read_to_string(path).ok()?)))
+                .is_some_and(|(h, payload)| h.opened_conversation(&payload, p.pid()))
+    }
+
     /// Resolve the dashboard preview through the provenance cascade under
     /// the grid lock (see [`crate::preview`]). Use the caller's tick instant
     /// `now` for every task in a snapshot. For a stopped task, return an empty,
@@ -303,8 +328,12 @@ impl Task {
                 ..Preview::floor(String::new())
             };
         };
-        let emu = p.parser.lock();
-        p.preview.resolve(now, &*emu, self.summary_adapter).clone()
+        let preview = {
+            let emu = p.parser.lock();
+            p.preview.resolve(now, &*emu, self.summary_adapter).clone()
+        };
+        p.conversation |= preview.working;
+        preview
     }
 
     /// Freeze the preview once output is complete. Apply any open `?2026` frame
@@ -454,7 +483,9 @@ impl Process {
             handle: Some(handle),
             harness_home: None,
             capture_file: None,
+            binary: None,
             preview: PreviewState::new(),
+            conversation: false,
             spawned_at: SystemTime::now(),
             exit_code: None,
             started: Instant::now(),
@@ -468,6 +499,38 @@ impl Process {
     /// Return the session-leader PID.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Return `"blocked"` while the agent waits on the user, `"working"` during a turn,
+    /// or `None` otherwise. Use a current OSC 7501 blocked or working report first.
+    /// Otherwise, use the preview from the last tick, including any approval menu or
+    /// blocked title we inferred from the screen.
+    pub fn busy(&self) -> Option<&'static str> {
+        let reported = self.parser.lock().program_status().map(|s| s.state);
+        let shown = self.preview.rendered();
+        match reported {
+            Some(State::Blocked(_)) => Some("blocked"),
+            Some(State::Working) => Some("working"),
+            // An approval menu scraped from the screen, or a blocked title, is a dialog
+            // too, for an agent that does not report it over OSC 7501.
+            _ if shown.awaits_user => Some("blocked"),
+            _ if shown.working => Some("working"),
+            _ => None,
+        }
+    }
+
+    /// Whether we know of a resumable conversation from `conversation` or a latched
+    /// OSC 7501 `working` report. Relaunch a fresh agent without a turn on a fresh ID
+    /// because Claude exits with status 1 if asked to resume a pinned ID without a
+    /// transcript. Check the emulator because we only resolve previews during `tick`
+    /// with a client connected, and the agent can run a turn between connections.
+    pub fn has_conversation(&self) -> bool {
+        self.conversation || self.parser.lock().reported_working()
+    }
+
+    /// Whether we have sent SIGTERM to the process group.
+    pub fn terminating(&self) -> bool {
+        self.term_sent.is_some()
     }
 
     /// Latch the exit code and finish time if the leader has exited, without

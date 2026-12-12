@@ -58,8 +58,16 @@ impl Harness for Claude {
     /// background fork or a resident wrapper) and fall back to the registry, then the
     /// spawn-time ID. Without a task PID, ownership cannot be checked.
     fn parse_capture(&self, payload: &str, pid: Option<u32>) -> Option<String> {
-        let json = payload.strip_prefix(&format!("{}\n", pid?))?;
-        capture_id(&jzon::parse(json).ok()?, "session_id")
+        capture_id(&owned_hook(payload, pid)?, "session_id")
+    }
+
+    /// Accept only a `resume` hook from the task's own process. Claude also invokes
+    /// `SessionStart` at startup under the pinned ID, before writing a transcript,
+    /// and when the user opens an empty conversation with `/clear`.
+    fn opened_conversation(&self, payload: &str, pid: Option<u32>) -> bool {
+        owned_hook(payload, pid).is_some_and(|json| {
+            json["source"].as_str() == Some("resume") && capture_id(&json, "session_id").is_some()
+        })
     }
 
     fn live_session_id(
@@ -71,6 +79,11 @@ impl Harness for Claude {
     ) -> Option<String> {
         Some(record_for_pid(pid, cwd, spawned, home)?.id)
     }
+}
+
+/// Parse the hook JSON only if the first line is the task leader's `pid`.
+fn owned_hook(payload: &str, pid: Option<u32>) -> Option<jzon::JsonValue> {
+    jzon::parse(payload.strip_prefix(&format!("{}\n", pid?))?).ok()
 }
 
 /// Validated fields used to correlate a registry record with a task.
@@ -286,6 +299,25 @@ mod tests {
         ] {
             assert_eq!(parse_owned(&format!("{OWNER}\n{json}\n")), None, "{json}");
         }
+    }
+
+    /// Require a strict ID from the task leader's own `resume` hook. Claude reports
+    /// the pinned ID before writing a transcript at startup and opens an empty
+    /// conversation when the user enters `/clear`.
+    #[test]
+    fn opened_conversation_requires_an_owned_resume_hook() {
+        let hook = |id: &str, source: &str| format!("{OWNER}\n{}\n", hook_json(id, source));
+        let opened = |payload: &str, pid| Claude.opened_conversation(payload, pid);
+        assert!(opened(&hook(ID, "resume"), Some(OWNER)));
+        for source in ["startup", "clear", "compact", "fork"] {
+            assert!(!opened(&hook(ID, source), Some(OWNER)), "{source}");
+        }
+        assert!(!opened(&hook(ID, "resume"), Some(424)), "foreign");
+        assert!(!opened(&hook(ID, "resume"), None), "no pid");
+        assert!(
+            !opened(&hook("NOT-VALID", "resume"), Some(OWNER)),
+            "invalid id"
+        );
     }
 
     /// A complete matching record exposes its validated session ID.

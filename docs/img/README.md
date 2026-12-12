@@ -8,7 +8,7 @@ Display it with `cat` to reproduce the live layout in a terminal.
 | `home.ansi` | grouped by directory, the list outgrowing its region |
 | `quickpeek.ansi` | grouped by state, peek open over a finished run |
 | `groups.ansi` | grouped by custom group: five directories in one section, and one directory represented in two sections |
-| `controls.ansi` | the `?` overlay over the dir-grouped dashboard |
+| `guide.ansi` | the `?` guide over the dir-grouped dashboard |
 | `agent.ansi` | the spawn prompt's Agent page (`n`, then `Tab`) over the dir-grouped dashboard, every supported agent installed |
 
 The same 21 tasks are rendered in all five frames. Capture `attach.png` from
@@ -30,7 +30,7 @@ write identical bytes. Section labels abbreviate that path to `~`.
 clear; cat docs/img/home.ansi;      read -rsk 1; printf '\033[?25h'
 clear; cat docs/img/quickpeek.ansi; read -rsk 1; printf '\033[?25h'
 clear; cat docs/img/groups.ansi;    read -rsk 1; printf '\033[?25h'
-clear; cat docs/img/controls.ansi;  read -rsk 1; printf '\033[?25h'
+clear; cat docs/img/guide.ansi;     read -rsk 1; printf '\033[?25h'
 clear; cat docs/img/agent.ansi;     read -rsk 1; printf '\033[?25h'
 ```
 

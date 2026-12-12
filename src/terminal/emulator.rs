@@ -219,6 +219,14 @@ impl Emulator {
         std::mem::take(&mut self.clipboard)
     }
 
+    /// Whether the program has ever reported OSC 7501 `working` on this emulator.
+    /// Latch the report when applying it at its byte position on the PTY reader thread
+    /// and retain it through `clear` and RIS. The program can run a turn with no client
+    /// connected, when we do not tick to resolve previews.
+    pub fn reported_working(&self) -> bool {
+        self.program_status.reported_working()
+    }
+
     /// Truncate zero-width characters in each active-grid cell to
     /// `MAX_ZEROWIDTH`. The scan covers the viewport and all scrollback rows.
     ///
@@ -1914,6 +1922,32 @@ mod tests {
                 msg: None,
             }),
             "a later record replaces the whole status"
+        );
+    }
+
+    /// Latch the main `working` report at its byte position without resolving a
+    /// preview. Keep the latch through idle, done, clear, and RIS. Set it only when
+    /// applying the main status, since id-scoped records represent blocked operations.
+    #[test]
+    fn osc7501_working_report_latches_past_rest_and_reset() {
+        let mut emu = Emulator::new(4, 20, 0);
+        emu.process(IDLE);
+        emu.process(TRUST);
+        assert!(!emu.reported_working(), "idle and blocked are not turns");
+        emu.process(WORKING);
+        emu.process(IDLE);
+        assert_eq!(status(&emu), Some(State::Idle));
+        assert!(
+            emu.reported_working(),
+            "the turn outlives the working state"
+        );
+        emu.process(b"\x1b]7501;state=done:app=claude-code\x07");
+        emu.process(CLEAR);
+        emu.process(b"\x1bc");
+        assert_eq!(status(&emu), None);
+        assert!(
+            emu.reported_working(),
+            "neither clear nor RIS forgets the turn"
         );
     }
 
