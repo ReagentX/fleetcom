@@ -301,6 +301,22 @@ impl Task {
         self.resume_id.clone()
     }
 
+    /// Whether this live run has a conversation to resume: one it ran a turn in or was
+    /// launched to resume (see [`Process::has_conversation`]), or one the agent opened
+    /// after launch, as its capture shows. A fresh agent can open an existing
+    /// conversation without running a turn: claude's and omp's `/resume`.
+    pub fn has_conversation(&self) -> bool {
+        let Some(p) = &self.process else {
+            return false;
+        };
+        p.has_conversation()
+            || self
+                .harness
+                .zip(p.capture_file.as_ref())
+                .and_then(|(h, path)| Some((h, std::fs::read_to_string(path).ok()?)))
+                .is_some_and(|(h, payload)| h.opened_conversation(&payload, p.pid()))
+    }
+
     /// Resolve the dashboard preview through the provenance cascade under
     /// the grid lock (see [`crate::preview`]). Use the caller's tick instant
     /// `now` for every task in a snapshot. For a stopped task, return an empty,

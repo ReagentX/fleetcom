@@ -38,6 +38,13 @@ impl Harness for Omp {
     fn parse_capture(&self, payload: &str, _pid: Option<u32>) -> Option<String> {
         capture_id(&jzon::parse(payload).ok()?, "sessionId")
     }
+
+    /// Accept any valid capture: the extension reports an ID only once its session file
+    /// exists, so a `session_switch` from `/resume` names a resumable conversation before
+    /// any turn runs in this process.
+    fn opened_conversation(&self, payload: &str, pid: Option<u32>) -> bool {
+        self.parse_capture(payload, pid).is_some()
+    }
 }
 
 #[cfg(test)]
@@ -97,5 +104,15 @@ mod tests {
             None
         );
         assert_eq!(parse(""), None);
+    }
+
+    /// Treat every accepted capture as an opened conversation, `session_switch` from
+    /// `/resume` included, and nothing else.
+    #[test]
+    fn opened_conversation_follows_parse_capture() {
+        let switch = format!(r#"{{"reason":"session_switch","sessionId":"{CAPTURED}"}}"#);
+        assert!(Omp.opened_conversation(&switch, None));
+        assert!(!Omp.opened_conversation(r#"{"sessionId":"my session"}"#, None));
+        assert!(!Omp.opened_conversation("", None));
     }
 }

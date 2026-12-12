@@ -80,6 +80,14 @@ pub trait Harness: Sync {
         None
     }
 
+    /// Whether `payload`, accepted for `pid` as in [`parse_capture`](Self::parse_capture),
+    /// shows the task's process opened an existing conversation: its ID is resumable though
+    /// no turn has run in this process. Default to `false`: a captured ID alone does not
+    /// prove a transcript exists.
+    fn opened_conversation(&self, _payload: &str, _pid: Option<u32>) -> bool {
+        false
+    }
+
     /// Read the current session ID from the tool's on-disk registry. `pid`,
     /// `cwd`, and `spawned` identify the task; implementations must reject a
     /// record that does not match all three. Defaults to `None`.

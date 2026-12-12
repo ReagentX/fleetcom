@@ -2163,7 +2163,9 @@ const STUB_REGISTRY_ID: &str = "11111111-2222-4333-8444-555555555555";
 /// its argv to `dir/argv` and registers `STUB_REGISTRY_ID` in the claude registry kept
 /// in `dir` (see `agent_path_ctx`). On SIGTERM it deletes that record, as claude does,
 /// then waits while `dir/hold` exists and exits 143. It reads `dir/mode` once at start,
-/// touches `dir/ready.<pid>` once its signal handling is set, then:
+/// writes `dir/opened`, if present, to its capture file as a `/resume` would (stamped
+/// with its PID for claude), touches `dir/ready.<pid>` once its signal handling is set,
+/// then:
 /// - `working` or `blocked`: reports that OSC 7501 state, then rests;
 /// - `turn`: reports `working`, then `idle` after one line of input, then rests;
 /// - `deaf`: ignores SIGTERM and rests;
@@ -2186,6 +2188,9 @@ printf '{{"pid":%s,"sessionId":"{STUB_REGISTRY_ID}","cwd":"%s","startedAt":%s,"k
 mode=$(/bin/cat "$d/mode" 2>/dev/null)
 trap '/bin/rm -f "$rec"; while [ -e "$d/hold" ]; do /bin/sleep 0.01; done; exit 143' TERM
 [ "$mode" = deaf ] && trap '' TERM
+if [ -e "$d/opened" ]; then
+  {{ [ '{name}' = claude ] && printf '%s\n' $$; /bin/cat "$d/opened"; }} > "$FLEETCOM_CAPTURE_FILE"
+fi
 : > "$d/ready.$$"
 case "$mode" in
   working) printf '\033]7501;state=working\007' ;;
@@ -2491,6 +2496,50 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
     assert!(old.is_some() && new.is_some(), "{argv:#?}");
     assert_ne!(old, new, "a fresh relaunch mints a new ID");
     assert!(!argv[1].contains("--resume"), "{argv:#?}");
+}
+
+/// Resume a conversation the agent opened without running a turn, as `/resume` in a
+/// fresh claude or omp does, from the capture that names it; start a claude whose only
+/// capture is its startup hook fresh.
+#[test]
+fn upgrade_resumes_a_conversation_opened_without_a_turn() {
+    const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
+    let cases = [
+        ("claude", crate::testutil::hook_json(OPENED, "resume"), true),
+        (
+            "claude",
+            crate::testutil::hook_json(OPENED, "startup"),
+            false,
+        ),
+        (
+            "omp",
+            format!(r#"{{"reason":"session_switch","sessionId":"{OPENED}"}}"#),
+            true,
+        ),
+    ];
+    for (n, (agent, payload, resumes)) in cases.into_iter().enumerate() {
+        let dir = scratch(&format!("upgrade_opened_{n}"));
+        std::fs::write(dir.join("opened"), format!("{payload}\n")).unwrap();
+        let (mut s, id) = stub_fleet(&dir, agent, None);
+        make_stale(&mut s, &dir, agent, id);
+        assert_eq!(
+            upgrade_statuses(&mut s, id),
+            Vec::<String>::new(),
+            "{agent} {n}"
+        );
+        tick_until_run(&mut s, id, 1);
+
+        let argv = stub_argv(&dir, 2);
+        assert_eq!(argv.len(), 2, "{agent} {n}: {argv:#?}");
+        assert_eq!(
+            argv[1].starts_with(&format!("--resume {OPENED} ")),
+            resumes,
+            "{agent} {n}: {argv:#?}"
+        );
+        if !resumes {
+            assert!(!argv[1].contains("--resume"), "{agent} {n}: {argv:#?}");
+        }
+    }
 }
 
 /// Confirm staleness against a fresh lookup before terminating. When the replacement

@@ -1353,7 +1353,7 @@ impl Supervisor {
         if let Some(state) = p.busy() {
             return self.status(format!("{agent} is {state} · upgrade when it's idle"));
         }
-        let resume = if p.has_conversation() {
+        let resume = if t.has_conversation() {
             match t.current_resume_id() {
                 Some(session) => Some(session),
                 None => return self.status(format!("{agent} has no session ID · use X then r")),
