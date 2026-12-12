@@ -80,10 +80,10 @@ pub trait Harness: Sync {
         None
     }
 
-    /// Whether `payload`, accepted for `pid` as in [`parse_capture`](Self::parse_capture),
-    /// shows the task's process opened an existing conversation: its ID is resumable though
-    /// no turn has run in this process. Default to `false`: a captured ID alone does not
-    /// prove a transcript exists.
+    /// Whether the agent confirmed in `payload` that it opened an existing conversation.
+    /// Validate `payload` for `pid` as in [`parse_capture`](Self::parse_capture).
+    /// A confirmed conversation is resumable even before a turn in the current process.
+    /// Default to `false` because we need evidence of a transcript in addition to an ID.
     fn opened_conversation(&self, _payload: &str, _pid: Option<u32>) -> bool {
         false
     }
@@ -188,11 +188,12 @@ fn executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// The file a binary path resolves to, identified well enough to tell two installs apart.
-/// Canonicalize because agent `PATH` entries are symlinks into per-version locations, and
-/// a stale claude rewrites its own link with an unchanged target: the link's own mtime
-/// is meaningless. Keep the stat fields because an installer that overwrites in place keeps
-/// the path but changes the inode, the mtime, or the length. Compare whole values.
+/// Identity of the executable at the end of a binary's symlink chain.
+///
+/// Canonicalize the path because agents can install executables in versioned directories
+/// and link to them from `PATH`. Claude can rewrite its symlink with the same target,
+/// so use the target's metadata. Compare the entire identity to catch replacements at
+/// the same path. An installer can change the inode, mtime, or length there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryIdentity {
     path: PathBuf,
@@ -546,9 +547,9 @@ mod tests {
         );
     }
 
-    /// Identify the final file behind any symlink chain, and tell apart every way an
-    /// install can replace it: a retargeted link, a rename over the target, and an
-    /// in-place rewrite. A missing or dangling path has no identity.
+    /// Distinguish the file reached through a symlink chain after retargeting a link,
+    /// renaming over the target, or rewriting it in place. Return no identity for a
+    /// missing file or dangling link.
     #[test]
     fn binary_identity_tracks_the_resolved_file() {
         use crate::testutil::{temp, write_executable};
@@ -568,20 +569,20 @@ mod tests {
         symlink(&link, &outer).unwrap();
         assert_eq!(id(&outer), id(&v1), "a chain resolves to its final file");
 
-        // Retarget the inner link by rename, as an installer swaps a link in.
+        // Retarget the inner link by renaming a replacement over it.
         let staged = dir.join("staged");
         symlink(&v2, &staged).unwrap();
         fs::rename(&staged, &link).unwrap();
         assert_eq!(id(&outer), id(&v2), "a retargeted link");
 
-        // Rename a new file over the target: same path, new inode.
+        // Rename a new file over the target to change the inode at the same path.
         let before = id(&v2);
         let fresh = dir.join("fresh");
         write_executable(&fresh, "echo two");
         fs::rename(&fresh, &v2).unwrap();
         assert_ne!(id(&v2), before, "a file renamed over the target");
 
-        // Rewrite in place: same path and inode, new length.
+        // Rewrite in place to change the length at the same path and inode.
         let before = id(&v2);
         write_executable(&v2, "echo two, rewritten");
         assert_ne!(id(&v2), before, "the same path rewritten");

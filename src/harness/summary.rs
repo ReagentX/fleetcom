@@ -13,10 +13,10 @@
 //! screen, use the sanitized captured title when normalization is unsuccessful. On the
 //! primary screen, render a retained title only when its shape is recognized by the
 //! adapter: the terminal title may have been replaced by another inline program.
-//! For each recognized title, return normalized text and the [`RuleState`] it reports:
-//! [`RuleState::Working`] for active turns, [`RuleState::AwaitsUser`] for a blocked
-//! title. If no adapter recognizes a title on the alternate screen, keep the captured
-//! title verbatim as [`RuleState::Other`].
+//! Return normalized text and a [`RuleState`] for each recognized title. Use
+//! [`RuleState::Working`] during an active turn and [`RuleState::AwaitsUser`] when
+//! the agent needs input. If no adapter recognizes a title on the alternate screen,
+//! keep the captured title verbatim as [`RuleState::Other`].
 //!
 //! # Anchor discipline
 //!
@@ -43,15 +43,15 @@ use crate::preview::SummaryAdapter;
 /// `blocked kind=permission` record without a `msg`.
 pub const AWAITING_APPROVAL: &str = "awaiting approval";
 
-/// What an anchor rule ID or a normalized title says the agent is doing.
+/// Agent activity inferred from an anchor rule ID or a normalized title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleState {
-    /// A turn in progress: the `●` glyph.
+    /// An agent in a turn, drawn with `●`.
     Working,
-    /// A dialog or prompt that waits on the user's answer.
+    /// An agent waiting for the user to answer a dialog or prompt.
     AwaitsUser,
-    /// Neither: at rest, finished, or a passive wait such as `claude:waiting`, which
-    /// waits on background agents, not on the user.
+    /// An agent at rest, finished, or passively waiting. For example, classify Claude
+    /// waiting on background agents (`claude:waiting`) as passive.
     Other,
 }
 
@@ -72,13 +72,13 @@ pub fn rule_state(rule: &str) -> Option<RuleState> {
     }
 }
 
-/// Whether `rule` reports a turn in progress, per [`rule_state`]; `None` for unknown IDs.
+/// Return whether we classify `rule` as a turn in progress per [`rule_state`].
+/// Return `None` for unknown IDs.
 pub fn rule_reports_working(rule: &str) -> Option<bool> {
     rule_state(rule).map(|s| s == RuleState::Working)
 }
 
-/// Whether `rule` reports a dialog waiting on the user, per [`rule_state`]. An unknown ID
-/// is not one.
+/// Return `true` only when we classify `rule` as [`RuleState::AwaitsUser`].
 pub fn rule_awaits_user(rule: &str) -> bool {
     rule_state(rule) == Some(RuleState::AwaitsUser)
 }
@@ -165,11 +165,10 @@ impl SummaryAdapter for ClaudeSummary {
         claude_welcome_label(rows)
     }
 
-    /// Report working for quadrant-circle title frames: 2.1.296 emits `◐ <summary>` and
-    /// `◑ <summary>` while working. Treat a [`CLAUDE_SPINNER`] glyph as idle: the same
-    /// release emits `✳ Claude Code`, then `✳ <summary>`, at rest. Braille frames were
-    /// an older claude's title animation (2.1.209) and are rejected. Return `None` for
-    /// other shapes or empty payloads.
+    /// Classify quadrant-circle frames as working. Claude 2.1.296 emits
+    /// `◐ <summary>` and `◑ <summary>` during a turn, and `✳ Claude Code` followed
+    /// by `✳ <summary>` at rest. Treat [`CLAUDE_SPINNER`] as idle. Return `None` for
+    /// empty payloads and other shapes, including the braille frames from Claude 2.1.209.
     fn normalize_title(&self, title: &str) -> Option<(String, RuleState)> {
         let rest = after_frame(title, |c| {
             CLAUDE_SPINNER.contains(&c) || ('\u{25D0}'..='\u{25D3}').contains(&c)
@@ -412,12 +411,12 @@ impl SummaryAdapter for CodexSummary {
     /// - Blocked: `[ . ] Action Required | Count to twenty slowly | codex-work`,
     ///   alternating with `[ ! ] `.
     ///
-    /// Split at the last ` | ` and return the summary. Report working for a frame
-    /// head; fold the blocked blink to its `[ ! ] ` phase and report it as awaiting
-    /// the user. Return `None` for the bare cwd (rendered verbatim on the alternate
-    /// screen) and an empty summary. For a headed title without ` | `, use the entire
-    /// text after the head as the summary: normalize `⠙ codex-work` to the cwd basename,
-    /// working.
+    /// Split at the last ` | ` and return the summary. Classify a spinner frame as
+    /// working. For a blocked title, use the `[ ! ] ` phase in the preview and classify
+    /// the agent as waiting for the user. Return `None` for an empty summary or bare cwd,
+    /// which we render verbatim on the alternate screen. Without a ` | ` delimiter,
+    /// use all the text after the title prefix. For example, normalize `⠙ codex-work`
+    /// to `codex-work` with state [`RuleState::Working`].
     fn normalize_title(&self, title: &str) -> Option<(String, RuleState)> {
         let frame = after_frame(title, braille_frame);
         let blink = title
@@ -828,12 +827,11 @@ impl SummaryAdapter for GrokSummary {
     /// including its own `…` truncation at roughly 40 columns. Read the session name
     /// from the summary segment.
     ///
-    /// For the three blocked states, return [`AWAITING_APPROVAL`] as
-    /// [`RuleState::AwaitsUser`], not working despite the spinner frame in these titles.
-    /// Match the
-    /// `⚠ Action required` prefix, the `Running Plan: Exit` status, and the
-    /// `Waiting for answers: ` status prefix exactly; `Waiting for response…` is an
-    /// ordinary working status. For other working titles, remove the frame and return
+    /// Return [`AWAITING_APPROVAL`] with [`RuleState::AwaitsUser`] for the exact
+    /// `⚠ Action required` prefix, `Running Plan: Exit` status, or
+    /// `Waiting for answers: ` status prefix, even with a spinner frame.
+    /// Treat `Waiting for response…` as an ordinary working status.
+    /// For working titles, remove the frame and return
     /// the first status segment. For idle titles, return the summary. Split on ` - `
     /// between status and session name; keep only the first segment after the frame,
     /// even with ` - ` inside the status.
@@ -925,8 +923,9 @@ impl SummaryAdapter for OmpSummary {
     }
 
     /// Normalize omp's `π {separator} {label}` and `π: {label}` titles. Extract a
-    /// nonempty label after `>` or `π:`. Strip the braille frame and report working;
-    /// map `!` to [`AWAITING_APPROVAL`], awaiting the user, with or without a label.
+    /// nonempty label after `>` or `π:`. Strip the braille frame and classify the
+    /// agent as working. For `!`, return [`AWAITING_APPROVAL`] with
+    /// [`RuleState::AwaitsUser`], with or without a label.
     /// Return `None` for unsupported shapes, empty idle or disabled labels, and frames
     /// without a label.
     fn normalize_title(&self, title: &str) -> Option<(String, RuleState)> {

@@ -745,9 +745,9 @@ fn codex_label_rejects_warning_prose_and_incomplete_footers() {
 }
 
 /// The 0.174.0 title grammar is `[frame ]summary | cwd`: keep the summary,
-/// drop the cwd, report working for a frame, and render every frame to the same
-/// string. Return `None` for the bare cwd; fold the blocked blink to one phase that
-/// awaits the user.
+/// drop the cwd, classify a spinner frame as working, and render every frame to the
+/// same string. Return `None` for the bare cwd. Normalize both blocked phases to
+/// the same text and classify the agent as awaiting the user.
 #[test]
 fn codex_title_grammar_yields_the_summary() {
     let t = |title: &str| CodexSummary.normalize_title(title);

@@ -78,9 +78,10 @@ pub enum Command {
     /// task, rerun the exact text; for a managed task, resume the captured session. Reject
     /// this request for running tasks.
     Restart { id: u64 },
-    /// Move a live managed run whose agent binary changed on disk onto the new binary,
-    /// keeping its conversation: terminate it at rest, then relaunch it in place once the
-    /// exit lands. Reject this request for a run that is working, blocked, or not stale.
+    /// Replace a live managed agent at rest if we find a different binary on the launch
+    /// `PATH`. Terminate the agent, wait for it to exit, and relaunch in place with
+    /// the same conversation if it has one. Reject the request while the agent is
+    /// working or waiting on the user.
     Upgrade { id: u64 },
     /// Set the manual "in use" tag.
     Tag { id: u64, on: bool },
@@ -373,10 +374,10 @@ pub struct Preview {
     /// title frame. Set to `false` for every other reported status, floors, markers,
     /// verbatim titles, and frozen previews.
     pub working: bool,
-    /// Whether the preview reports a dialog waiting on the user: a reported `blocked`
-    /// status, an approval-menu rule, or a blocked title. `Upgrade` refuses on it; the
-    /// title tier has no rule to carry it. This field is not encoded, so a wire-decoded
-    /// view is always assigned `false`.
+    /// Whether we identified an agent waiting on the user from a `blocked` report,
+    /// approval-menu match, or blocked title. Carry this separately from the matcher ID
+    /// because we classify titles without a matcher. The core uses it to refuse upgrades.
+    /// Omit it on the wire and decode it as `false`.
     pub awaits_user: bool,
 }
 
@@ -416,9 +417,9 @@ pub struct TaskView {
     /// Custom display name; `None` means unnamed.
     pub name: Option<String>,
     pub lifecycle: Lifecycle,
-    /// Display text when this run's agent binary changed on disk since launch, so a rerun
-    /// would start a different file; `None` otherwise. Branch only on presence: the
-    /// daemon owns the wording, so new text needs no protocol bump.
+    /// Display text if we found a different agent binary than the one used at launch,
+    /// or `None` otherwise. Check only for presence so the daemon can change the
+    /// wording without a protocol bump.
     pub upgrade: Option<String>,
     /// The dashboard preview, resolved by the core at snapshot time.
     pub preview: Preview,
@@ -928,8 +929,7 @@ pub fn encode_event(ev: &Event) -> (u8, Vec<u8>) {
                 insert_opt_str(&mut o, "name", tv.name.as_deref());
                 let _ = o.insert("life", tv.lifecycle.label());
                 let _ = o.insert("preview", tv.preview.text.as_str());
-                // Matcher rules and `awaits_user` are process-local and omitted from the
-                // wire.
+                // Omit process-local matcher IDs and `awaits_user` from the wire.
                 let _ = o.insert("src", tv.preview.source.label());
                 let _ = o.insert("frozen", tv.preview.frozen);
                 // Include `working` on the wire. The dashboard has no `rule` field from
@@ -940,7 +940,7 @@ pub fn encode_event(ev: &Event) -> (u8, Vec<u8>) {
                 insert_opt_ms(&mut o, "started_ms", tv.started_ago);
                 insert_opt_ms(&mut o, "quiet_ms", tv.quiet_ago);
                 insert_opt_ms(&mut o, "finished_ms", tv.finished_ago);
-                // Present only on a stale run, like the labels above.
+                // Encode the notice only when set.
                 insert_opt_str(&mut o, "upgrade", tv.upgrade.as_deref());
                 let _ = arr.push(o);
             }

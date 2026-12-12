@@ -219,11 +219,10 @@ impl Emulator {
         std::mem::take(&mut self.clipboard)
     }
 
-    /// Whether the program has ever reported OSC 7501 `working` on this emulator,
-    /// whatever its status now, including after `clear` or RIS. The latch is set where
-    /// records apply, at their byte position on the PTY reader thread, because a turn
-    /// can run while no client is connected, and `tick`, which resolves previews, runs
-    /// only for a connected client. A preview-derived latch would miss such a turn.
+    /// Whether the program has ever reported OSC 7501 `working` on this emulator.
+    /// Latch the report when applying it at its byte position on the PTY reader thread
+    /// and retain it through `clear` and RIS. The program can run a turn with no client
+    /// connected, when we do not tick to resolve previews.
     pub fn reported_working(&self) -> bool {
         self.program_status.reported_working()
     }
@@ -1926,9 +1925,9 @@ mod tests {
         );
     }
 
-    /// Latch a `working` report at the record's byte position, with no preview
-    /// resolution, and keep it through idle, done, clear, and RIS. An id-scoped record
-    /// never sets it: only the main status carries `working`.
+    /// Latch the main `working` report at its byte position without resolving a
+    /// preview. Keep the latch through idle, done, clear, and RIS. Set it only when
+    /// applying the main status, since id-scoped records represent blocked operations.
     #[test]
     fn osc7501_working_report_latches_past_rest_and_reset() {
         let mut emu = Emulator::new(4, 20, 0);

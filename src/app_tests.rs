@@ -848,8 +848,8 @@ fn state_mode_ordering_survives_the_row_key_split() {
     );
 }
 
-/// Count stopped rows in the header only when one exists, after the glyph
-/// tallies; with no tasks, show the name and grouping strip alone.
+/// Add a stopped tally after the glyph tallies only when the fleet has stopped tasks.
+/// With no tasks, show only the name and grouping strip.
 #[test]
 fn header_counts_stopped_rows_only_when_present() {
     let mut app = App::new_local(30, 100);
@@ -914,9 +914,9 @@ fn stopped_row_is_finished_for_every_client_gate() {
     );
 }
 
-/// `U` sends `Upgrade` for an upgradable selection from the dashboard and from peek, and
-/// peek stays open. It sends nothing for a selection with no upgrade, reporting why
-/// locally, and nothing at all with no selection.
+/// Send `Upgrade` on `U` with an eligible selection from the dashboard or peek.
+/// Keep peek open. For an ineligible selection, report the reason locally.
+/// With no selection, ignore `U`.
 #[test]
 fn upgrade_key_sends_upgrade_for_an_upgradable_selection() {
     let mut app = App::new_local(30, 100);
@@ -2860,7 +2860,7 @@ fn plain_slash_still_opens_the_find_palette() {
     assert_eq!(app.mode, Mode::Find);
 }
 
-/// Dashboard bindings are inert while the guide is open.
+/// Ignore dashboard bindings while the guide is open.
 #[test]
 fn guide_overlay_ignores_dashboard_keys() {
     let mut app = App::new_local(30, 100);
@@ -2881,7 +2881,7 @@ fn guide_overlay_ignores_dashboard_keys() {
     assert!(app.views[0].tagged);
 }
 
-/// A 31-row terminal shows the group headings and the glyph legend.
+/// Show group headings and the glyph legend at 31 rows.
 #[test]
 fn guide_overlay_groups_its_entries_when_the_terminal_is_tall() {
     let mut app = App::new_local(31, 100);
@@ -2894,8 +2894,7 @@ fn guide_overlay_groups_its_entries_when_the_terminal_is_tall() {
     assert!(f.contains("? esc close"), "{f:?}");
 }
 
-/// At 20 rows, the flat layout preserves every key by dropping headings and
-/// the legend.
+/// At 20 rows, keep every key by dropping headings and the legend.
 #[test]
 fn guide_overlay_drops_the_group_headers_before_any_entry() {
     let mut app = App::new_local(20, 100);
@@ -2934,7 +2933,7 @@ fn guide_overlay_names_the_foreground_exit_a_quit() {
     assert!(f.contains("q         detach"), "{f:?}");
 }
 
-/// Dashboard hint rows show common actions and link to the guide.
+/// List common actions and the guide binding in the dashboard hints.
 #[test]
 fn dashboard_hints_defer_the_long_tail_to_the_overlay() {
     let mut app = App::new_local(30, 100);

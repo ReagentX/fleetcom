@@ -139,17 +139,17 @@ fn resolve_agent(
     })
 }
 
-/// Find `agent` on `launch`'s `PATH`: the file a managed launch would execute now. The one
-/// lookup behind every launch, every `binaries` entry, and `Upgrade`'s last check, so a
-/// stale marker and a refusal always agree with what `r` would start.
+/// Find the executable for `agent` on `launch`'s `PATH`. Use the same lookup to launch
+/// an agent, refresh `binaries`, and recheck staleness before terminating an agent for
+/// upgrade. That way we compare against the file we would execute on a rerun.
 fn locate_agent(agent: &str, launch: &LaunchContext) -> Option<PathBuf> {
     harness::find_on_path(agent, env_get(&launch.env, "PATH").unwrap_or_default())
 }
 
-/// Whether `t`'s live managed run executed a different file than its agent word resolves
-/// to now, per `current`. Unknown on either side means not stale: a missing marker costs
-/// nothing, a wrong one trains the user to ignore it. A finished or stopped row is never
-/// stale because `r` resolves the binary anew.
+/// Whether we launched `t` with a different executable than the one in `current`.
+/// Require both identities before reporting a live managed task as stale, since false
+/// positives teach users to ignore the marker. Resolve the executable anew when
+/// rerunning a finished or stopped task.
 fn binary_stale(t: &Task, current: &BTreeMap<&'static str, Option<BinaryIdentity>>) -> bool {
     let (Some(h), Some(p)) = (t.harness, &t.process) else {
         return false;
@@ -209,35 +209,34 @@ const RECOVERY_DEBOUNCE: Duration = Duration::from_secs(2);
 /// mutation, such as a newly captured agent resume ID.
 const RECOVERY_CADENCE: Duration = Duration::from_secs(60);
 
-/// Minimum interval between re-resolving each running agent's `PATH` binary: one lookup
-/// and one stat per agent per interval, not per tick or per task, and an upgrade is still
-/// shown within seconds.
+/// Refresh interval for agent binaries. Resolve and stat each distinct live managed
+/// agent's executable once per interval to limit filesystem work and detect upgrades
+/// within seconds.
 const BINARY_REFRESH: Duration = Duration::from_secs(5);
 
-/// `TaskView::upgrade` text for a run whose agent binary changed on disk since launch.
+/// `TaskView::upgrade` text when we find a different binary than the one used at launch.
 const UPGRADE_AVAILABLE: &str = "upgrade available";
 
-/// Refusal for an `Upgrade` of a run that is not live, managed, and stale.
+/// Refusal unless the run is live, managed, and stale.
 const NO_UPGRADE: &str = "no upgrade available";
 
 /// Refusal when no launch context is installed.
 const NO_LAUNCH_CONTEXT: &str = "no launch context; reconnect and retry";
 
-/// A relaunch queued by `Upgrade` and carried out by `reap` in the pass that latches the
-/// terminated run's exit.
+/// Relaunch to perform in the same reap pass in which we latch the old process's exit.
 struct PendingUpgrade {
-    /// The run that was terminated. A different run under the same id, after `r`, voids
-    /// the request.
+    /// Run number at termination. Discard the request if the user reruns the task
+    /// under the same ID before we complete the upgrade.
     run: u32,
-    /// The conversation to resume, or `None` to start fresh. Decided while the old process
-    /// was alive: claude deletes its registry record before it exits.
+    /// The conversation to resume, or `None` to start fresh. Read the ID before
+    /// terminating Claude because it deletes its registry record before exiting.
     resume: Option<String>,
 }
 
-/// Why `relaunch` left a row as it was.
+/// Why we could not start a replacement process.
 enum RelaunchError {
     NoLaunchContext,
-    /// The agent registry or `PATH` lookup failed.
+    /// Could not find the agent in the registry or its executable on `PATH`.
     Resolve(String),
     Spawn(io::Error),
 }
@@ -304,10 +303,9 @@ fn affects_recipe(cmd: &Command) -> bool {
         | Command::Flagship { .. }
         | Command::LoadSession { .. }
         | Command::LoadRecovery { .. } => true,
-        // Exclude `Kill` and `Upgrade`: update the recipe and schedule recovery in
-        // `reap` when latching the exit, which is also when an upgrade relaunches, not
-        // when sending the signal. The remaining input, view, and meta commands do not
-        // change fields serialized by `session_config`.
+        // For `Kill` and `Upgrade`, schedule recovery in `reap` when we latch the exit
+        // and start any replacement. We do not serialize the remaining input, view,
+        // and meta state in the recipe.
         Command::Kill { .. }
         | Command::Upgrade { .. }
         | Command::Resize { .. }
@@ -409,19 +407,18 @@ pub struct Supervisor {
     capture: BTreeMap<PathBuf, assets::CaptureAssets>,
     /// Automatic fleet-recovery snapshot state.
     recovery: Recovery,
-    /// Identity of the file each agent word resolves to on the launch context's `PATH`:
-    /// what `rerun` would execute now. Keyed by agents with a live managed run at the last
-    /// refresh or launched since; `None` when no context is installed, the word is not on
-    /// `PATH`, or the stat failed.
+    /// Identity of the executable we would launch for each agent on the current `PATH`.
+    /// Key by agents with a live managed run at the last refresh or launched since.
+    /// Store `None` if we have no launch context, cannot find the agent, or cannot stat
+    /// its executable.
     binaries: BTreeMap<&'static str, Option<BinaryIdentity>>,
-    /// When `binaries` was last rebuilt; `None` forces a rebuild on the next tick.
+    /// When we last rebuilt `binaries`. Rebuild on the next tick if `None`.
     binaries_at: Option<Instant>,
-    /// Rebuild interval for `binaries`. `BINARY_REFRESH` in production; a field so tests
-    /// observe a replaced binary on the next tick instead of sleeping.
+    /// Rebuild interval for `binaries`. Use `BINARY_REFRESH` in production. In tests,
+    /// set it to zero to detect replacements on the next tick without sleeping.
     binary_refresh: Duration,
-    /// Upgrades waiting on their terminated run's exit, keyed by task id. Void one when the
-    /// user kills or removes the task, and all at shutdown: a pending upgrade must never
-    /// revive a task the user stopped.
+    /// Upgrades awaiting process exit, keyed by task ID. Drop an upgrade when the user
+    /// kills or removes the task, and clear the queue at shutdown, so we honor the stop.
     upgrades: BTreeMap<u64, PendingUpgrade>,
 }
 
@@ -465,8 +462,8 @@ impl Supervisor {
             .collect();
         self.events.push(Event::Agents(agents));
         self.launch = Some(ctx);
-        // `rerun` now resolves on the new `PATH`: re-resolve before the next snapshot
-        // rather than compare against the previous client's binaries.
+        // Resolve again before the next snapshot so we compare against the same
+        // executables we would use when rerunning a task for this client.
         self.binaries_at = None;
     }
 
@@ -482,7 +479,7 @@ impl Supervisor {
         self.max_tasks = limit;
     }
 
-    /// Re-resolve agent binaries on every tick so a replaced file shows at once.
+    /// Set the binary refresh interval. Use zero to detect replacements on the next tick.
     #[cfg(test)]
     pub fn set_binary_refresh(&mut self, interval: Duration) {
         self.binary_refresh = interval;
@@ -538,7 +535,7 @@ impl Supervisor {
             Command::SpawnAgent { agent, cwd, group } => self.spawn_agent(&agent, &cwd, group),
             // Signals, resizes, and viewport moves have no target on a stopped task.
             Command::Kill { id } => {
-                // The exit this upgrade waits on is now the user's: keep the task dead.
+                // Honor the user's stop by canceling any queued relaunch.
                 self.upgrades.remove(&id);
                 self.with_task(id, |t| {
                     if let Some(p) = &mut t.process {
@@ -647,8 +644,8 @@ impl Supervisor {
                 p.force_kill();
             }
         }
-        // Relaunch before any snapshot can show the SIGTERM exit, and before the
-        // flagship check below, so a marked run keeps its mark across the swap.
+        // Relaunch before taking a snapshot or checking the flagship so we can
+        // preserve the mark and avoid displaying the SIGTERM exit.
         self.finish_upgrades();
         // Continue exit handling and escalation for retired runs.
         for t in &mut self.graveyard {
@@ -695,7 +692,7 @@ impl Supervisor {
     /// continue through `reap`; a nonempty fleet waits even if leaders exit.
     /// Collection and PTY teardown never block on live processes or workers.
     fn shutdown_all(&mut self) {
-        // `reap` below must not relaunch what this is stopping.
+        // Cancel queued relaunches before reaping the processes we stop here.
         self.upgrades.clear();
         for p in self.tasks.iter_mut().filter_map(|t| t.process.as_mut()) {
             p.terminate();
@@ -834,9 +831,8 @@ impl Supervisor {
         self.maybe_write_recovery(now);
     }
 
-    /// Rebuild `binaries` once `binary_refresh` has elapsed: re-resolve each agent with a
-    /// live managed run. Skip agents with no live run: no file is read for a finished or
-    /// literal fleet.
+    /// After `binary_refresh`, rebuild `binaries` from agents with live managed runs.
+    /// Skip lookups for literal commands and agents with only finished or stopped runs.
     fn refresh_binaries(&mut self, now: Instant) {
         if self
             .binaries_at
@@ -857,9 +853,9 @@ impl Supervisor {
         }
     }
 
-    /// Resolve `agent` on the launch context's `PATH`, exactly as `rerun` would, identify
-    /// the file, and record the identity in `binaries`. `None` when no context is
-    /// installed, the word is not on `PATH`, or the stat failed.
+    /// Resolve `agent` on the launch context's `PATH` as for a rerun. Record the file's
+    /// identity in `binaries`. Store and return `None` if we have no launch context,
+    /// cannot find the executable, or cannot stat it.
     fn resolve_binary(&mut self, agent: &'static str) -> Option<BinaryIdentity> {
         let current = self
             .launch
@@ -1080,8 +1076,8 @@ impl Supervisor {
                 );
                 env.to_mut().extend(plan.env);
                 notice = plan.notice;
-                // Identify the file before exec: comparing against it later answers whether
-                // `rerun` would start a different binary.
+                // Record the file's identity before exec so we can compare it with
+                // the executable we would use for a rerun.
                 let binary = BinaryIdentity::of(&m.binary);
                 let resumed = matches!(m.intent, Intent::Resume(_));
                 meta = Some((
@@ -1115,10 +1111,9 @@ impl Supervisor {
         if let Some((h, home, capture_file, resume_id, binary, resumed)) = meta {
             task.harness = Some(h);
             task.resume_id = resume_id;
-            // `m.binary` came from the launch context's `PATH`, the same lookup the refresh
-            // makes, so this identity is the freshest current one. Without it, this new run
-            // would read as stale against a cache built before an upgrade, until the next
-            // refresh.
+            // Cache the identity from the launch lookup. If we just started a new
+            // binary, comparing against the old cache would mark it stale until the
+            // next refresh.
             self.binaries.insert(h.shape().0, binary.clone());
             if let Some(p) = &mut task.process {
                 // Use the launch-time configuration for registry reads.
@@ -1249,8 +1244,7 @@ impl Supervisor {
         if self.flagship == Some(id) {
             self.flagship = None;
         }
-        // Read the resume ID before `relaunch` retires the old run and unlinks its
-        // capture file.
+        // Read the resume ID before retiring the old run and unlinking its capture file.
         let resume = self.tasks[i].current_resume_id();
         match self.relaunch(i, resume) {
             Ok(Some(notice)) => self.status(format!("task {id}: {notice}")),
@@ -1263,9 +1257,10 @@ impl Supervisor {
 
     /// Start a new run of task `i` in place of its finished or absent one, preserving the
     /// row's ID, tag, group, name, and flagship mark. Resolve a managed task's binary on
-    /// the current `PATH` and resume `resume`, or start fresh for `None`; rerun a literal
-    /// task's exact text. Retire the old run. On failure, leave the row as it was and
-    /// return the cause; on success, return any reduced-instrumentation notice.
+    /// the current `PATH` and resume `resume`, or start fresh for `None`. For a
+    /// literal task, rerun the exact command. Retire the old run only after spawning
+    /// the replacement. Return the cause on failure or any reduced-instrumentation
+    /// notice on success.
     fn relaunch(
         &mut self,
         i: usize,
@@ -1289,9 +1284,8 @@ impl Supervisor {
         let (fresh, notice) = self
             .spawn_task(id, run, &relaunch, &cwd, &launch.env)
             .map_err(RelaunchError::Spawn)?;
-        // Preserve the row's identity; copy only the launch state from the fresh spawn:
-        // harness, run number, planned resume ID, and process. For a stopped task, there
-        // is no old run to retire.
+        // Preserve row identity by copying only the harness, run number, planned
+        // resume ID, and process. A stopped task has no old process to retire.
         let Task {
             harness,
             run,
@@ -1314,12 +1308,11 @@ impl Supervisor {
         Ok(notice)
     }
 
-    /// Move a live, managed, stale run at rest onto the binary its agent word resolves to
-    /// now: decide how to relaunch while the process is alive, queue the relaunch, and
-    /// terminate the run. `reap` relaunches it once the exit latches. Refuse, leaving the
-    /// run as it was, for a run that is not stale against a fresh lookup, that is working
-    /// or blocked, or whose conversation has no known ID: an upgrade is never urgent, and
-    /// `X` then `r` remain the override.
+    /// Queue a relaunch on the current binary for a stale managed agent at rest.
+    /// Determine the conversation and recheck staleness before terminating the agent,
+    /// then relaunch when we latch its exit in `reap`. Refuse if we cannot confirm
+    /// staleness, if the agent is working or blocked, or if we know of a conversation
+    /// but have no ID for it. The user can still force a restart with `X` then `r`.
     fn upgrade(&mut self, id: u64) {
         let Some(i) = self.index_of(id) else {
             return self.status(NO_UPGRADE);
@@ -1327,8 +1320,9 @@ impl Supervisor {
         if let Some(p) = &mut self.tasks[i].process
             && p.finished.is_none()
         {
-            // A run can exit between the last reap and this request. Latching it here
-            // hides the transition from `reap`, so schedule its recovery pass here.
+            // The agent can exit between the last reap and this request. If we latch
+            // the exit here, schedule recovery here too because reap will see it as
+            // already finished.
             let _ = p.poll_exit();
             if p.finished.is_some() {
                 self.recovery.last_mutation = Some(Instant::now());
@@ -1338,14 +1332,13 @@ impl Supervisor {
         let (Some(h), Some(p)) = (t.harness, &t.process) else {
             return self.status(NO_UPGRADE);
         };
-        // Answer a repeat first. Until `reap` relaunches it, the terminated run reads as
-        // finished once its exit latches, or as working on a status it left at SIGTERM;
-        // either refusal would misreport a relaunch that is about to happen.
+        // Acknowledge a repeat before checking eligibility. While waiting to relaunch,
+        // we might otherwise refuse because we latched the exit or because the agent
+        // left a working status at SIGTERM.
         if self.upgrades.get(&id).is_some_and(|u| u.run == t.run) {
             return self.status("upgrade already in progress");
         }
-        // A run the user is killing is ending, not live: its pending upgrade, if any, was
-        // voided by that `X`.
+        // Refuse during user-initiated termination so we honor the stop.
         if !binary_stale(t, &self.binaries) || p.terminating() {
             return self.status(NO_UPGRADE);
         }
@@ -1362,18 +1355,17 @@ impl Supervisor {
             None
         };
         let (run, launched) = (t.run, p.binary.clone());
-        // `binaries` can be `binary_refresh` old. With the replacement removed since, the
-        // relaunch would fail after SIGTERM and leave the task dead: confirm it now.
+        // Look up the replacement again before sending SIGTERM. The user or installer
+        // may have removed it since the last refresh, leaving nothing to relaunch.
         let current = self.resolve_binary(agent);
         if current.is_none() || current == launched {
             return self.status(NO_UPGRADE);
         }
-        // Record the decided ID on the row before SIGTERM. Claude deletes its registry
-        // record as it exits, and `X` or shutdown drops `upgrades`, so for an ID only the
-        // registry held, this fallback is what `r`, a recovery snapshot, and a failed
-        // relaunch read. The capture still outranks it, but `current_resume_id` read the
-        // capture first, so any ID it holds is this one. A fresh intent must not erase a
-        // known ID.
+        // Save the chosen ID on the task before SIGTERM. Claude deletes its registry
+        // record on exit, and we discard pending upgrades on `X` or shutdown. Keep the
+        // ID for recovery snapshots and reruns even if we cancel or fail to relaunch.
+        // Prefer the capture when reading an ID, as we did when choosing it here.
+        // If we intend to start fresh, keep any existing ID until we relaunch.
         if let Some(session) = &resume {
             self.tasks[i].resume_id = Some(session.clone());
         }
@@ -1383,10 +1375,10 @@ impl Supervisor {
         }
     }
 
-    /// Relaunch every pending upgrade whose run has exited, and drop those whose task was
-    /// removed or rerun since. A run that exited on its own still relaunches: it was at
-    /// rest and stale, which is what the user asked to replace. On failure, keep the
-    /// finished row for `r`.
+    /// Relaunch after latching the old process's exit, even if the agent exited on its
+    /// own. The user already asked to replace that stale agent at rest. Discard
+    /// upgrades for removed or rerun tasks. On failure, keep the finished row for
+    /// the user to retry with `r`.
     fn finish_upgrades(&mut self) {
         let tasks = &self.tasks;
         self.upgrades
@@ -1409,7 +1401,8 @@ impl Supervisor {
             match self.relaunch(i, u.resume) {
                 Ok(None) => self.status(format!("upgraded {agent}")),
                 Ok(Some(notice)) => self.status(format!("upgraded {agent}; {notice}")),
-                // `upgrade` left the decided ID on the row for `r`.
+                // We saved the chosen ID on the row before termination so the user
+                // can retry with `r`.
                 Err(e) => self.status(format!("upgrade failed: {e}")),
             }
         }

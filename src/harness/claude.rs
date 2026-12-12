@@ -61,9 +61,9 @@ impl Harness for Claude {
         capture_id(&owned_hook(payload, pid)?, "session_id")
     }
 
-    /// Accept only a `resume` hook from the task's own process. `SessionStart` also fires
-    /// at startup under the pinned ID, which has no transcript until a turn runs, and on
-    /// `/clear`, which opens an empty conversation.
+    /// Accept only a `resume` hook from the task's own process. Claude also invokes
+    /// `SessionStart` at startup under the pinned ID, before writing a transcript,
+    /// and when the user opens an empty conversation with `/clear`.
     fn opened_conversation(&self, payload: &str, pid: Option<u32>) -> bool {
         owned_hook(payload, pid).is_some_and(|json| {
             json["source"].as_str() == Some("resume") && capture_id(&json, "session_id").is_some()
@@ -81,7 +81,7 @@ impl Harness for Claude {
     }
 }
 
-/// The hook JSON of a capture payload stamped with `pid`, the task leader's PID.
+/// Parse the hook JSON only if the first line is the task leader's `pid`.
 fn owned_hook(payload: &str, pid: Option<u32>) -> Option<jzon::JsonValue> {
     jzon::parse(payload.strip_prefix(&format!("{}\n", pid?))?).ok()
 }
@@ -301,9 +301,9 @@ mod tests {
         }
     }
 
-    /// Report an opened conversation only for the leader's own `resume` hook with a strict
-    /// ID: startup names the pin before any transcript exists, and `/clear` opens an
-    /// empty conversation.
+    /// Require a strict ID from the task leader's own `resume` hook. Claude reports
+    /// the pinned ID before writing a transcript at startup and opens an empty
+    /// conversation when the user enters `/clear`.
     #[test]
     fn opened_conversation_requires_an_owned_resume_hook() {
         let hook = |id: &str, source: &str| format!("{OWNER}\n{}\n", hook_json(id, source));

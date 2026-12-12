@@ -122,15 +122,15 @@ pub struct Process {
     pub harness_home: Option<PathBuf>,
     /// Capture path allocated for this run.
     pub capture_file: Option<PathBuf>,
-    /// The file a managed run executed, identified at launch. `None` for a literal run, or
-    /// when the identity could not be read; such a run is never reported stale.
+    /// Identity of the executable at launch. Use `None` for a literal run or if we
+    /// could not identify the file. Report staleness only with a known identity.
     pub binary: Option<crate::harness::BinaryIdentity>,
     /// Dashboard-preview resolution state for this run. Reset on rerun by
     /// replacing the whole `Process`.
     preview: PreviewState,
-    /// Whether this run is known to have a conversation without asking the emulator: it
-    /// was launched to resume one, or its dashboard preview has reported `working` (the
-    /// `●` glyph) at least once, which also covers an adapter's screen-scraped turn. See
+    /// Whether we launched the agent to resume a conversation or resolved a working
+    /// preview (`●`) at least once. This includes turns inferred from the screen.
+    /// For turns observed independently of preview resolution, see
     /// [`Process::has_conversation`].
     pub conversation: bool,
     /// Wall-clock spawn time used to validate the Claude PID registry record.
@@ -301,10 +301,10 @@ impl Task {
         self.resume_id.clone()
     }
 
-    /// Whether this live run has a conversation to resume: one it ran a turn in or was
-    /// launched to resume (see [`Process::has_conversation`]), or one the agent opened
-    /// after launch, as its capture shows. A fresh agent can open an existing
-    /// conversation without running a turn: claude's and omp's `/resume`.
+    /// Whether we know of a conversation in the current run. Check whether we launched
+    /// it to resume one or observed a turn (see [`Process::has_conversation`]). Also
+    /// check the capture because the user can open an existing conversation with
+    /// `/resume` in Claude or Omp before running a turn.
     pub fn has_conversation(&self) -> bool {
         let Some(p) = &self.process else {
             return false;
@@ -501,11 +501,10 @@ impl Process {
         self.pid
     }
 
-    /// What the agent is doing that an upgrade must not interrupt: `"blocked"` while its
-    /// OSC 7501 status, or an approval menu or blocked title in the dashboard preview,
-    /// waits on the user; `"working"` while that status or the dashboard preview reports
-    /// a turn in progress; else `None`. The preview is the one the last tick resolved, so
-    /// a refusal matches the `●` the user sees.
+    /// Return `"blocked"` while the agent waits on the user, `"working"` during a turn,
+    /// or `None` otherwise. Use a current OSC 7501 blocked or working report first.
+    /// Otherwise, use the preview from the last tick, including any approval menu or
+    /// blocked title we inferred from the screen.
     pub fn busy(&self) -> Option<&'static str> {
         let reported = self.parser.lock().program_status().map(|s| s.state);
         let shown = self.preview.rendered();
@@ -520,17 +519,16 @@ impl Process {
         }
     }
 
-    /// Whether this run has a conversation to resume: `conversation`, or an OSC 7501
-    /// `working` report the emulator latched. A managed agent writes its transcript only
-    /// once a turn runs, so a run without one must relaunch fresh: `claude --resume` of a
-    /// pinned ID with no transcript exits 1. The emulator latch matters because the
-    /// preview latch is set only on `tick`, which runs only while a client is connected,
-    /// and a turn can run while none is.
+    /// Whether we know of a resumable conversation from `conversation` or a latched
+    /// OSC 7501 `working` report. Relaunch a fresh agent without a turn on a fresh ID
+    /// because Claude exits with status 1 if asked to resume a pinned ID without a
+    /// transcript. Check the emulator because we only resolve previews during `tick`
+    /// with a client connected, and the agent can run a turn between connections.
     pub fn has_conversation(&self) -> bool {
         self.conversation || self.parser.lock().reported_working()
     }
 
-    /// Whether SIGTERM has been sent to this run's group.
+    /// Whether we have sent SIGTERM to the process group.
     pub fn terminating(&self) -> bool {
         self.term_sent.is_some()
     }

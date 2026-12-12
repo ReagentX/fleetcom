@@ -62,8 +62,8 @@ pub trait SummaryAdapter: Sync {
         None
     }
 
-    /// Return normalized title text and the state the title reports, in the anchor
-    /// rules' vocabulary. If no adapter recognizes a title on the alternate screen, keep
+    /// Return normalized title text and classify the agent's activity as for an anchor
+    /// rule. If no adapter recognizes a title on the alternate screen, keep
     /// the captured title verbatim as [`RuleState::Other`]. On the primary screen,
     /// ignore an unrecognized retained title and continue the cascade.
     fn normalize_title(&self, _title: &str) -> Option<(String, RuleState)> {
@@ -197,7 +197,7 @@ fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter
     Preview::floor(screen.live_floor().trim_start().to_string())
 }
 
-/// A Title-tier preview of `text` reporting `state`.
+/// Build a Title-tier preview from normalized `text` and inferred agent `state`.
 fn titled(text: String, state: RuleState) -> Preview {
     Preview {
         text,
@@ -251,7 +251,7 @@ impl PreviewState {
         self.rendered.frozen
     }
 
-    /// The preview committed by the last resolution: what the dashboard shows.
+    /// The last preview committed for display on the dashboard.
     pub fn rendered(&self) -> &Preview {
         &self.rendered
     }

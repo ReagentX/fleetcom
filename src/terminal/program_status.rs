@@ -364,9 +364,9 @@ pub(super) struct StatusSlot {
     main: Option<Stamped>,
     /// Open id-scoped `blocked` records, oldest first.
     standins: Vec<(Vec<u8>, Stamped)>,
-    /// Whether an id-less `working` record has ever been applied. Never cleared,
-    /// not even by [`Self::reset`]: a turn leaves a conversation behind whatever the
-    /// status says afterward. See [`Self::reported_working`].
+    /// Whether we have ever applied an id-less `working` record. Keep this through
+    /// [`Self::reset`] because the program still has a conversation after clearing its
+    /// status. See [`Self::reported_working`].
     reported_working: bool,
 }
 
@@ -404,9 +404,9 @@ impl StatusSlot {
         };
     }
 
-    /// Whether the program has ever reported `working`, i.e. run a turn, since this
-    /// slot was created. Latched where records apply, on the PTY reader thread, so it
-    /// holds even for a turn no tick observed.
+    /// Whether the program has reported a turn (`working`) since we created this slot.
+    /// Latch the report on the PTY reader thread as we apply it so we can remember a
+    /// turn even if we never resolved a preview during it.
     pub(super) fn reported_working(&self) -> bool {
         self.reported_working
     }

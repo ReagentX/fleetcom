@@ -39,9 +39,9 @@ impl Harness for Omp {
         capture_id(&jzon::parse(payload).ok()?, "sessionId")
     }
 
-    /// Accept any valid capture: the extension reports an ID only once its session file
-    /// exists, so a `session_switch` from `/resume` names a resumable conversation before
-    /// any turn runs in this process.
+    /// Accept any valid capture because the extension waits until Omp has a session file
+    /// to report its ID. After `/resume`, use the ID from `session_switch` even if Omp
+    /// has yet to run a turn in this process.
     fn opened_conversation(&self, payload: &str, pid: Option<u32>) -> bool {
         self.parse_capture(payload, pid).is_some()
     }
@@ -106,8 +106,7 @@ mod tests {
         assert_eq!(parse(""), None);
     }
 
-    /// Treat every accepted capture as an opened conversation, `session_switch` from
-    /// `/resume` included, and nothing else.
+    /// Require a valid capture, including `session_switch` after `/resume`.
     #[test]
     fn opened_conversation_follows_parse_capture() {
         let switch = format!(r#"{{"reason":"session_switch","sessionId":"{CAPTURED}"}}"#);

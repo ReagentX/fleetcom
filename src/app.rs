@@ -109,7 +109,7 @@ pub enum Mode {
     Jump {
         from_peek: bool,
     },
-    /// Read-only guide overlay: the key reference and the glyph legend.
+    /// Read-only overlay with the key reference and glyph legend.
     Guide,
     /// Full-screen, keystrokes forwarded to the focused task's PTY.
     Attached,
@@ -1693,7 +1693,7 @@ impl App {
         }
     }
 
-    /// Close the guide on `?`, Esc, or `q`.
+    /// Close the guide on `?`, `Esc`, or `q`.
     fn on_key_guide(&mut self, k: KeyEvent) {
         if is_guide_key(k) || matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
             self.mode = Mode::Dashboard;
@@ -2054,8 +2054,8 @@ impl App {
         }
     }
 
-    /// Ask the core to upgrade the selected agent when the local snapshot marks it
-    /// upgradable. The core validates again: the snapshot may be a tick old, and only
+    /// Ask the core to upgrade the selected agent if we last saw it marked upgradable.
+    /// The core rechecks eligibility because we have only the last snapshot, and only
     /// the core can see whether the agent is mid-turn.
     fn upgrade_selected(&mut self) {
         let Some(i) = self.selected_task() else {

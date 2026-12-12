@@ -407,7 +407,7 @@ fn mistyped_event_members_are_rejected() {
         r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"group":5}]}"#,
         // A present name must be a string.
         r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"name":5}]}"#,
-        // A present upgrade notice must be a string.
+        // Reject an upgrade notice of the wrong type.
         r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"upgrade":true}]}"#,
         r#"{"t":"tasks","tasks":["flat"]}"#,
         // Numeric member in `names`.
@@ -549,8 +549,8 @@ fn tasks_frame_label_keys_are_optional() {
     }
 }
 
-/// Send `upgrade` only when set, and carry its text verbatim: the daemon owns the
-/// wording. Decode a missing or null key as `None`.
+/// When set, send `upgrade` with the daemon's exact wording. Decode a missing or
+/// null key as `None`.
 #[test]
 fn tasks_frame_upgrade_key_is_optional_text() {
     let (k, p) = encode_event(&Event::Tasks(vec![tv(1)]));
@@ -717,7 +717,7 @@ fn preview_source_and_frozen_round_trip() {
     );
     assert_eq!(decode_event(k, &p), Some(tasks));
 
-    // Encoding omits the process-local matcher rule and dialog flag.
+    // Omit the process-local matcher rule and dialog flag from the encoded preview.
     let ruled = Event::Tasks(vec![TaskView {
         preview: Preview {
             source: PreviewSource::Anchor,
@@ -948,8 +948,8 @@ fn flagship_wire_form() {
     }
 }
 
-/// Encode the upgrade target as a bare unsigned id; reject a missing, null, signed, or
-/// string id rather than guess a task.
+/// Encode the upgrade target as a bare unsigned ID. Reject missing, null, signed,
+/// and string values.
 #[test]
 fn upgrade_wire_form() {
     let (k, p) = encode_command(&Command::Upgrade { id: 5 });

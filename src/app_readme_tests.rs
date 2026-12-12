@@ -258,7 +258,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             cwd: dirs.home.clone(),
             tagged: false,
             flagship: false,
-            // Managed and stale: `↑` takes two columns from this short preview.
+            // Reserve two columns from the short preview for the upgrade mark.
             managed: true,
             group: Some("desktop".to_string()),
             name: Some("claude agents".to_string()),
@@ -339,7 +339,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             cwd: dirs.turret.clone(),
             tagged: false,
             flagship: false,
-            // Managed and stale: `↑` takes two columns from this short preview.
+            // Reserve two columns from the short preview for the upgrade mark.
             managed: true,
             group: Some("turret".to_string()),
             name: Some("Missile Nerf".to_string()),
@@ -686,7 +686,7 @@ fn write_readme_screenshot_fixtures() {
     app.selected_id = Some(4);
     std::fs::write(out_dir.join("groups.ansi"), frame(&mut app)).unwrap();
 
-    // Guide on the directory-grouped fixture.
+    // Open the guide over the directory-grouped dashboard.
     let mut app = fixture_app(&dirs, GroupMode::Dir, live_fleet(&dirs));
     app.selected_id = Some(4);
     app.mode = Mode::Guide;

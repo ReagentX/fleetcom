@@ -278,16 +278,15 @@ fn prompt_line(dir: Option<&str>, group: Option<&str>) -> String {
     line
 }
 
-/// Header tally order: the row glyphs of live and finished tasks. A stopped
-/// row's glyph is blank, so its count follows these as a word.
+/// Tally live and finished tasks in this glyph order. Count stopped tasks last
+/// as `N stopped` because we leave their glyph blank.
 const TALLY_GLYPHS: [&str; 5] = ["●", "✻", "∙", "✓", "✗"];
 
 /// The header up to the grouping strip: the name, then a `<glyph> <n>` tally
 /// per nonzero `TALLY_GLYPHS` bucket, then `N stopped` when any row is stopped,
 /// then `↑ N` when any row is upgradable.
-/// Bucket live and finished rows by `status_glyph` itself so the header cannot
-/// disagree with the rows: an agent working through a quiet spell is
-/// `Lifecycle::Idle` but drawn `●`.
+/// Use `status_glyph` for both drawing and counting. For an agent working through
+/// a quiet spell, draw and count `●` even in `Lifecycle::Idle`.
 fn header_prefix(views: &[TaskView]) -> String {
     let mut counts = [0usize; TALLY_GLYPHS.len()];
     let mut stopped = 0usize;
@@ -311,14 +310,14 @@ fn header_prefix(views: &[TaskView]) -> String {
         let sep = if tally.is_empty() { "" } else { " · " };
         tally = format!("{tally}{sep}{stopped} stopped");
     }
-    // Set `↑` apart from the buckets it cuts across: a stale row is also counted
-    // under its glyph. Place it before `by` because the header is truncated from the
-    // right, and this count changes while the group mode is the user's own setting.
+    // Separate `↑` with a wider gap because we already counted these rows by glyph.
+    // Place the upgrade count before the grouping mode to prioritize it when we clip
+    // the right edge.
     if upgradable > 0 {
         let sep = if tally.is_empty() { "" } else { "   " };
         tally = format!("{tally}{sep}↑ {upgradable}");
     }
-    // An empty fleet has no tallies: keep one gap between name and strip.
+    // With no tasks, keep one gap between the name and grouping strip.
     let gap = if tally.is_empty() { "" } else { "   " };
     format!("  fleetcom{gap}{tally}      by ")
 }
@@ -410,8 +409,8 @@ fn task_row_parts(v: &TaskView, label: Option<char>, cols: usize) -> (String, St
         .collect();
     let glyph = status_glyph(v);
     // Leave the age cell blank for a stopped row; use its columns for the preview.
-    // Draw `↑` beside the age rather than in the marks, full on a tagged flagship.
-    // Take its two columns from the preview to keep the ages one right-aligned column.
+    // Draw `↑` beside the age because a tagged flagship uses both leading mark columns.
+    // Take two columns from the preview to keep all ages aligned at the right edge.
     let upgrade = if v.upgrade.is_some() { "↑ " } else { "" };
     let time = format!("{upgrade}{}", row_age(v).map(rel_time).unwrap_or_default());
     let title_w = title_width(cols);
@@ -555,9 +554,9 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
     )
 }
 
-/// The peek footer: `keys`, then `v`'s upgrade notice when set, then the preview
-/// provenance. Place the notice before `preview:` because the footer is truncated from
-/// the right, and the notice matters more than the provenance.
+/// Format the peek footer from `keys`, the optional upgrade notice, and the preview
+/// source. Put the notice before `preview:` so we keep it longer when clipping the
+/// footer from the right.
 fn peek_footer(keys: &str, v: &TaskView) -> String {
     let upgrade = v
         .upgrade
@@ -600,8 +599,8 @@ fn preview_provenance(p: &Preview) -> String {
     s
 }
 
-/// One guide entry. Adjacent entries with the same `group` share a heading in
-/// the grouped layout. In a legend entry, `key` holds a row glyph, not a key.
+/// One guide entry. In the grouped layout, use a common heading for adjacent
+/// entries with the same `group`. For a legend entry, store the row glyph in `key`.
 struct GuideEntry {
     key: &'static str,
     desc: &'static str,
@@ -617,10 +616,10 @@ impl GuideEntry {
 /// Group label of the guide's glyph legend.
 const LEGEND_GROUP: &str = "Glyphs";
 
-/// Guide entries: the key reference, then the glyph legend as the trailing
-/// `LEGEND_GROUP` run, so the keys alone are a prefix slice (`guide_keys`).
+/// List bindings first and keep all `LEGEND_GROUP` entries last so we can take
+/// a prefix slice for `guide_keys`.
 /// Place the first half of each group in the left column and the second half
-/// in the right. Word the legend as the "Status glyphs" table in
+/// in the right. Use the same glyph meanings as in the "Status glyphs" table in
 /// `docs/commands.md`.
 const GUIDE: &[GuideEntry] = &[
     GuideEntry::new("↑↓ / kj", "move selection", "Navigate"),
@@ -656,7 +655,7 @@ const GUIDE: &[GuideEntry] = &[
     GuideEntry::new("↑", "upgradable", LEGEND_GROUP),
 ];
 
-/// The key entries: `GUIDE` up to its trailing glyph legend.
+/// Return the bindings before the glyph legend in `GUIDE`.
 fn guide_keys() -> &'static [GuideEntry] {
     let n = GUIDE
         .iter()
@@ -699,20 +698,20 @@ fn flat_rows(entries: &[GuideEntry]) -> usize {
     entries.len().div_ceil(2)
 }
 
-/// Body rows available to the guide on a `rows`-tall terminal. Reserve four
-/// rows for dashboard context when space permits, and at least three rows for
-/// both borders and one entry row.
+/// Calculate how many body rows to use on a `rows`-tall terminal. When possible,
+/// leave four rows for dashboard context and keep at least three for the guide
+/// itself, allowing for both borders and one entry.
 fn guide_body_height(rows: usize) -> usize {
     rows.saturating_sub(4).max(3) - 2
 }
 
-/// The guide body for `body_h` rows, and the count of keys clipped from it.
-/// Degrade in order: everything grouped, everything flat, keys grouped, keys
-/// flat, then keys clipped from the end. The legend drops whole rather than
-/// clip, so a clipped body never holds part of it.
+/// Lay out the guide in `body_h` rows and return the number of bindings omitted.
+/// Try the full guide with headings, then without. If it still needs more room,
+/// omit the entire legend and try again with headings, then without. Clip bindings
+/// from the end only if the last attempt still needs more room.
 fn guide_body(body_h: usize, daemon_backed: bool) -> (Vec<String>, usize) {
-    // Measure the whole table with stored descriptions, so neither the dropped
-    // legend nor foreground's shorter `q` label moves the columns.
+    // Measure the whole table with stored descriptions to keep the columns stable
+    // when we omit the legend or use the shorter foreground label for `q`.
     let key_w = GUIDE.iter().map(|e| e.key.width()).max().unwrap_or(0);
     let desc_w = GUIDE.iter().map(|e| e.desc.width()).max().unwrap_or(0);
     let cell_w = key_w + 2 + desc_w;
@@ -727,7 +726,7 @@ fn guide_body(body_h: usize, daemon_backed: bool) -> (Vec<String>, usize) {
             })
             .collect()
     };
-    // Grouped when every heading fits, else flat when every entry fits.
+    // Include headings when there is room for them. Otherwise try flat columns.
     let layout = |entries: &[GuideEntry]| -> Option<Vec<String>> {
         if grouped_rows(entries) <= body_h {
             let body = guide_groups(entries)
@@ -753,7 +752,7 @@ fn guide_body(body_h: usize, daemon_backed: bool) -> (Vec<String>, usize) {
     (two_col(&keys[..shown]), keys.len() - shown)
 }
 
-/// Render the centered guide: the key reference, then the glyph legend.
+/// Render the centered guide with the key reference above the glyph legend.
 fn render_guide(out: &mut impl Write, app: &App) -> io::Result<()> {
     let cols = app.cols as usize;
     let body_h = guide_body_height(app.rows as usize);
@@ -1549,8 +1548,8 @@ mod tests {
     }
 
     /// Draw `↑ ` immediately before the age on an upgradable row. Take its two
-    /// columns from the preview, so the age keeps its column and the marks and
-    /// lead cell are untouched, on a tagged flagship too.
+    /// columns from the preview to preserve the age column, leading mark columns,
+    /// and lead cell, including on a tagged flagship.
     #[test]
     fn task_row_upgrade_marker_precedes_the_age() {
         for cols in [40usize, 80] {
@@ -1593,14 +1592,12 @@ mod tests {
         let distinct = labels.len();
         labels.dedup();
         assert_eq!(labels.len(), distinct, "a group must be one contiguous run");
-        // `guide_keys` slices at the legend's first entry, so the legend must
-        // be the final run for the keys to be everything before it.
+        // Keep the legend last so slicing before its first entry gets every binding.
         assert_eq!(groups.last().unwrap()[0].group, LEGEND_GROUP);
     }
 
-    /// Legend glyphs follow the header's tally order, then the two row marks and
-    /// the upgrade marker, and every glyph `status_glyph` draws, except the blank stopped one, is a
-    /// tally glyph: one vocabulary across rows, header, and legend.
+    /// List glyphs in tally order, followed by the two row marks and the upgrade
+    /// marker. Check that every nonblank row status glyph is tallied in the header.
     #[test]
     fn guide_legend_names_the_row_glyphs_in_tally_order() {
         let legend: Vec<&str> = GUIDE[guide_keys().len()..].iter().map(|e| e.key).collect();
@@ -1629,31 +1626,31 @@ mod tests {
         }
     }
 
-    /// Terminal height whose guide body holds exactly `body_h` rows.
+    /// Terminal height for exactly `body_h` guide body rows.
     fn rows_for(body_h: usize) -> usize {
         let rows = body_h + 6;
         assert_eq!(guide_body_height(rows), body_h);
         rows
     }
 
-    /// Degrade the guide by height: headings go first, then the legend as a
-    /// whole, then keys from the end, counted in `+N more`.
+    /// As height decreases, omit headings, then the whole legend, then clip bindings
+    /// from the end. Include only the clipped bindings in `+N more`.
     #[test]
     fn guide_drops_headings_then_the_legend_then_clips_keys() {
         let keys = guide_keys();
         let has_legend = |body: &[String]| body.iter().any(|l| l.contains("exit 0"));
-        // Match the padded cell: `]`'s "flagship" is also a substring of
-        // `Ctrl-]`'s "flagship / back" and of the legend's `⚑` entry.
+        // Match the padded cell to distinguish the `]` binding from `Ctrl-]` and `⚑`,
+        // which also use "flagship" in their descriptions.
         let key_w = GUIDE.iter().map(|e| e.key.width()).max().unwrap();
         let has_key = |body: &[String], e: &GuideEntry| {
             let cell = format!("{}  {}", pad(e.key, key_w), e.desc);
             body.iter().any(|l| l.contains(&cell))
         };
-        // The heights below only separate the regimes in this order.
+        // Choose a distinct height for each case below.
         assert!(grouped_rows(GUIDE) > flat_rows(GUIDE));
         assert!(flat_rows(GUIDE) > flat_rows(keys));
 
-        // Tall: everything, grouped under headings ending with the legend's.
+        // At full height, include group headings and the legend.
         let rows = rows_for(grouped_rows(GUIDE));
         let (body, hidden) = guide_body(guide_body_height(rows), true);
         assert_eq!(hidden, 0);
@@ -1661,7 +1658,7 @@ mod tests {
         assert!(body.iter().any(|l| l.trim() == "Navigate"), "{body:#?}");
         assert!(has_legend(&body), "{body:#?}");
 
-        // Medium: everything, flat.
+        // With fewer rows, keep all entries and omit headings.
         let rows = rows_for(flat_rows(GUIDE));
         let (body, hidden) = guide_body(guide_body_height(rows), true);
         assert_eq!(hidden, 0);
@@ -1669,7 +1666,7 @@ mod tests {
         assert!(!body.iter().any(|l| l.trim() == LEGEND_GROUP), "{body:#?}");
         assert!(has_legend(&body), "{body:#?}");
 
-        // Smaller: the legend drops whole while every key stays.
+        // At the next height, drop the entire legend and keep every binding.
         let rows = rows_for(flat_rows(GUIDE) - 1);
         let (body, hidden) = guide_body(guide_body_height(rows), true);
         assert_eq!(hidden, 0);
@@ -1679,7 +1676,7 @@ mod tests {
             assert!(has_key(&body, e), "{} missing: {body:#?}", e.key);
         }
 
-        // Smallest: keys clip from the end; `hidden` counts keys only.
+        // At the smallest height, clip bindings from the end and count them in `hidden`.
         let body_h = flat_rows(keys) - 1;
         let rows = rows_for(body_h);
         let (body, hidden) = guide_body(guide_body_height(rows), true);
@@ -1691,8 +1688,8 @@ mod tests {
         assert!(!clipped.iter().any(|e| has_key(&body, e)), "{body:#?}");
     }
 
-    /// Tally rows by the glyph `status_glyph` draws, in glyph order, omitting
-    /// empty buckets; print stopped rows last as a word.
+    /// Use `status_glyph` to tally rows in glyph order. Omit empty tallies and
+    /// print the stopped count last as `N stopped`.
     #[test]
     fn header_prefix_tallies_the_row_glyphs() {
         let row = |lifecycle, working| {
@@ -1744,8 +1741,8 @@ mod tests {
     }
 
     /// Count upgradable rows as `↑ N` after the tallies and any stopped count,
-    /// three spaces apart, still before `by`; omit it at zero. A stale row also
-    /// stays counted under its glyph.
+    /// with three spaces before `↑` and the count before `by`. Omit it at zero
+    /// and also count every upgradable row under its glyph.
     #[test]
     fn header_prefix_counts_upgradable_rows_apart() {
         let stale = |lifecycle, working| TaskView {
