@@ -1,6 +1,11 @@
 # fleetcom Documentation
 
-Use the daemon to supervise live processes and session files to save repeatable launch recipes, including whether each task had finished. Reconnect to access the daemon's running tasks. Load a session to start new processes for its live entries and restore finished tasks as stopped rows. Use this guide for storage paths, lifecycle details, and a complete first run.
+Use the daemon to supervise live processes, and use session files to save repeatable launch recipes, including whether each task had finished:
+
+- Reconnect to access the daemon's running tasks.
+- Load a session to start new processes for its live entries and to restore finished tasks as stopped rows.
+
+Use this guide for installation from source, storage paths, lifecycle details, and a complete first run.
 
 ## Index
 
@@ -15,7 +20,7 @@ Use the daemon to supervise live processes and session files to save repeatable 
 
 ## Installation from source
 
-`fleetcom` is Unix-only: PTYs and process-group signals (`killpg`) are required.
+`fleetcom` is Unix-only: it requires PTYs and process-group signals (`killpg`).
 
 From a repository clone:
 
@@ -25,13 +30,21 @@ From a repository clone:
 
 ## Storage paths
 
-The daemon socket, lock, and log are stored under the runtime path; durable session recipes are stored under the configuration path. These paths are resolved independently.
+The runtime directory holds the daemon's socket, lock, and log. The configuration directory holds durable session recipes. `fleetcom` resolves the two paths independently.
 
 ### Runtime directory (socket + lock + log)
 
-The runtime directory contains three files: `default.sock` carries client↔daemon traffic, `daemon.lock` holds the single-instance `flock`, and `daemon.log` records an autostarted daemon's stderr. The daemon writes its PID to the lock file so `--kill` can signal it without waiting for the socket. See [Security](#security) for the required permissions and ownership checks.
+The runtime directory contains three files:
 
-Resolved in this order:
+| File | Contents |
+| -- | -- |
+| `default.sock` | Client↔daemon traffic |
+| `daemon.lock` | The single-instance `flock` and the daemon's PID |
+| `daemon.log` | An autostarted daemon's stderr |
+
+The daemon writes its PID to the lock file so that `--kill` can signal it without waiting for the socket. See [Security](#security) for the required permissions and ownership checks.
+
+`fleetcom` uses the first rule that applies:
 
 | Order | Condition | Path |
 | -- | -- | -- |
@@ -43,7 +56,7 @@ Resolved in this order:
 
 ### Config directory (sessions)
 
-Saved sessions are stored under a `sessions/` subdirectory: one sanitized-name `.json` file per session. See [Sessions](sessions.md) for the format.
+Saved sessions are stored in a `sessions/` subdirectory, as one `.json` file per session with a sanitized name. See [Sessions](sessions.md) for the format.
 
 | Order | Condition | Path |
 | -- | -- | -- |
@@ -55,7 +68,9 @@ The platform default is [`dirs::config_dir()`](https://docs.rs/dirs/latest/dirs/
 
 ## First-run walkthrough
 
-Follow these steps from an empty dashboard to a saved fleet. The frames below are layout illustrations, not captured terminal output.
+Follow these steps to go from an empty dashboard to a saved fleet. The frames are layout illustrations, not captured terminal output.
+
+### Start the dashboard
 
 Run `fleetcom` to start the daemon and open an empty dashboard:
 
@@ -66,7 +81,11 @@ Run `fleetcom` to start the daemon and open an empty dashboard:
   ↑↓ select · enter attach · space peek · ? guide
 ```
 
-Use the hints for common dashboard actions; press `?` for the expanded key reference. Press `n`, enter a command, and press `Enter`. The command is started in its own PTY and listed under Running. Repeat the process for a second command:
+Common dashboard actions are listed in the hints. Press `?` for the expanded key reference.
+
+### Run commands
+
+Press `n`, enter a command, and press `Enter`. The command is started in its own PTY and listed under Running. Repeat the process for a second command:
 
 ```text
   fleetcom   ✻ 2      by state · dir · custom
@@ -79,7 +98,11 @@ Use the hints for common dashboard actions; press `?` for the expanded key refer
   ↑↓ select · enter attach · space peek · ? guide
 ```
 
-Each row is `marks · glyph · command · latest output · age`. Age is measured from launch while running, last output once idle, or exit once completed. Press `Space` to peek at the selected task's live screen in a read-only box over the dashboard:
+Each row is laid out as `marks · glyph · command · latest output · age`. Age is measured from launch while running, from the last output once idle, and from exit once completed.
+
+### Peek and attach
+
+Press `Space` to peek at the selected task's live screen in a read-only box over the dashboard:
 
 ```text
   ┌─ cargo watch -x test ───────────────────────────────┐
@@ -95,7 +118,11 @@ Press `Enter` to attach to the task. Keystrokes are then forwarded to its PTY, e
   [attached] npm run dev                       Ctrl-\ background
 ```
 
-Press `Ctrl-\` to return to the dashboard. Press `m` to tag the selected task "in use," mark it `◆`, and place it in the first section:
+Press `Ctrl-\` to return to the dashboard.
+
+### Tag and group
+
+Press `m` to tag the selected task "in use." The task is marked `◆` and placed in the first section:
 
 ```text
   fleetcom   ✻ 2      by state · dir · custom
@@ -119,9 +146,11 @@ Press `s` to cycle through state, directory, and custom grouping. The active mod
   ✻ npm run dev               VITE v5.0  ready in 312 ms        2m
 ```
 
-In custom mode, a new command is assigned the selected task's group, shown in the spawn prompt (`❯ api ▸ cargo run`). Group assignments are stored with task state and preserved across detach and rerun. See the [command reference](commands.md#the-g-group-picker) for picker mechanics.
+In custom mode, a new command is assigned the selected task's group, which is shown in the spawn prompt (`❯ api ▸ cargo run`). Group assignments are stored with task state and preserved across detach and rerun. See the [command reference](commands.md#the-g-group-picker) for picker mechanics.
 
-Press `R` to rename the selected task, starting with its current name. Press `Enter` to save, or `Esc` to cancel. Leave the field empty to display the command again. After naming a task, its name is displayed in dashboard rows and peek titles:
+### Rename
+
+Press `R` to rename the selected task, starting with its current name. Press `Enter` to save or `Esc` to cancel. Leave the field empty to display the command again. A task's name is displayed in dashboard rows and peek titles:
 
 ```text
   fleetcom   ✻ 2      by state · dir · custom
@@ -133,13 +162,15 @@ Press `R` to rename the selected task, starting with its current name. Press `En
   ✻ npm run dev               VITE v5.0  ready in 312 ms        3m
 ```
 
-In the attached status bar, both are displayed: `[attached] api tests · cargo watch -x test`. Names are stored in daemon state, preserved across detach and rerun, and included in saved [sessions](sessions.md).
+Both the name and the command are displayed in the attached status bar: `[attached] api tests · cargo watch -x test`. Names are stored in daemon state, preserved across detach and rerun, and included in saved [sessions](sessions.md).
 
-Press `w`, type a name, and press `Enter` to save the fleet as a [session](sessions.md). Press `q` to disconnect while the daemon and both tasks continue running. Run `fleetcom` again to view the daemon's current task state. Press `Q` or run `fleetcom --kill` to stop the tasks (`TERM`, then `KILL` after a two-second grace period) and exit the daemon.
+### Save, disconnect, and quit
+
+Press `w`, type a name, and press `Enter` to save the fleet as a [session](sessions.md). Press `q` to disconnect. The daemon and both tasks continue running; run `fleetcom` again to view the daemon's current task state. Press `Q` or run `fleetcom --kill` to stop the tasks (`TERM`, then `KILL` after a two-second grace period) and exit the daemon.
 
 ## Security
 
-`fleetcom` runs entirely as your user, without raising or dropping privileges. Filesystem permissions control access: the socket is mode `0600` inside a mode-`0700` directory, and the daemon performs no peer authentication. Any process running as your user can therefore connect, spawn commands, and read task output. That is the trust boundary.
+`fleetcom` runs entirely as your user and never raises or drops privileges. Access is controlled by filesystem permissions: the socket is mode `0600` inside a mode-`0700` directory, and the daemon performs no peer authentication. Any process running as your user can therefore connect, spawn commands, and read task output. That is the trust boundary.
 
 ### On-disk state
 
@@ -150,36 +181,38 @@ Press `w`, type a name, and press `Enter` to save the fleet as a [session](sessi
 | `<runtime>/daemon.lock` | `0666 & ~umask` when new; otherwise unchanged | the owning daemon's PID, trustworthy only while its `flock` is held |
 | `<runtime>/daemon.log` | `0666 & ~umask` when new; otherwise unchanged | stderr from the autostarted daemon |
 | [session directory](#config-directory-sessions) | `0700` | saved recipes |
-| `<sessions>/<name>.json` | `0600` | directories, commands, groups, display names, tags, the flagship, stopped flags |
+| `<sessions>/<name>.json` | `0600` | directories, commands, managed agents and their session IDs, groups, display names, tags, the flagship, stopped flags |
 | `<sessions>/recovery/` | `0700` | [automatic snapshots](sessions.md#recovery) |
 | `<sessions>/recovery/<snapshot>.json` | `0600` | one automatic session recipe |
 | `<capture-root>/<pid>-<nonce>/` | `0700` | [agent hook, notifier, and extension-module assets plus per-run capture payloads](agent-resume.md#capture-state-and-isolation) |
 
-Saves are atomic: a mode-`0600` temporary file is written in the destination directory, synced, then renamed over the target. No partial or world-readable recipe is exposed. New session and recovery directories are created with mode `0700`; group and other permissions are removed from the destination directory on each save.
+Saves are atomic: a mode-`0600` temporary file is written in the destination directory, synced, then renamed over the target. No partial or world-readable recipe is exposed. New session and recovery directories are created with mode `0700`. On each save, group and other permissions are removed from the destination directory.
 
 ### The runtime directory must be trustworthy
 
-The runtime directory is validated before its contents are used. The path must be a real directory owned by the current user; symlinks and directories owned by another user are rejected. Group or other write access is fatal because another user could already have planted entries. Any remaining group or other permissions are removed in place.
+The runtime directory is validated before its contents are used. The path must be a real directory owned by the current user: symlinks and directories owned by another user are rejected. Group or other write access is fatal, because another user could already have planted entries. Any remaining group or other permissions are removed in place.
 
 ### What is not protected
 
 Full command lines are persisted in recipes, including any embedded secrets. A token passed as an argument is written to its session file and to every recovery snapshot that captures the task.
 
-The client environment is not persisted. Each client's environment and working directory are sent during the connection handshake and retained in daemon memory. Use session and recovery files to preserve only directories, commands, group assignments, display names, tags, the flagship, and whether each task had finished.
+The client environment is not persisted. Each client's environment and working directory are sent during the connection handshake and retained in daemon memory. Only the following are preserved in session and recovery files: directories, commands or managed agents with their session IDs, group assignments, display names, tags, the flagship, and whether each task had finished.
 
 ### Captured IDs
 
-Pass a captured ID as one agent argv element and store it as the session file's `resume` field; never insert it into a shell command. Before either use, validate it as lowercase hexadecimal in the `8-4-4-4-12` UUID format. Validate capture payloads, Codex rollout headers, live session records, and session files on load. Never read session IDs from terminal output. Enable capture only for managed agents launched from the Agent page or loaded from managed session entries; run typed commands unchanged without a capture channel. See [Agent session resume](agent-resume.md#validation-boundary).
+`fleetcom` passes a captured ID to the agent as one argv element and stores it in the session file's `resume` field. It never inserts the ID into a shell command. Before either use, it validates the ID as lowercase hexadecimal in the `8-4-4-4-12` UUID format. It validates capture payloads, Codex rollout headers, live session records, and session files on load. It never reads session IDs from terminal output.
+
+Capture is enabled only for managed agents launched from the Agent page or loaded from managed session entries. Typed commands run unchanged, without a capture channel. See [Agent session resume](agent-resume.md#validation-boundary).
 
 ### Copying text through the terminal
 
-When you copy a selection or forward an attached task's clipboard store, the text is sent to the host terminal as an OSC 52 escape sequence, including through intermediaries such as SSH connections and terminal multiplexers.
+When you copy a selection, or when `fleetcom` forwards an attached task's clipboard store, the text is sent to the host terminal as an OSC 52 escape sequence, including through intermediaries such as SSH connections and terminal multiplexers.
 
 ## Operational constraints
 
 ### Task lifetime after daemon termination
 
-Each PTY master is held by the daemon. On daemon termination, the terminals are closed and `SIGHUP` is sent by the kernel to every task's process group. On clean shutdown, `SIGTERM` is sent before `SIGKILL`; after a crash or direct `SIGKILL`, no grace period is available. HUP-immune processes (`nohup`, `trap '' HUP`) can be left running, but are neither supervised nor displayed by the next daemon. After a panic while serving one client, only that connection is dropped.
+The daemon holds each PTY master. On daemon termination, the terminals are closed, and the kernel sends `SIGHUP` to every task's process group. On a clean shutdown, `fleetcom` sends `SIGTERM` before `SIGKILL`. After a crash or a direct `SIGKILL`, no grace period is available. HUP-immune processes (`nohup`, `trap '' HUP`) can be left running, but the next daemon neither supervises nor displays them. If the daemon panics while serving one client, only that connection is dropped.
 
 ### Commands run through the client's non-interactive shell
 
@@ -187,11 +220,11 @@ Each PTY master is held by the daemon. On daemon termination, the terminals are 
 
 ### Environment and directory
 
-Each client's environment and working directory are sent once during the connection handshake. This launch context is used for subsequent spawns, reruns, and session loads from that client. See [Security](#security) for persisted state.
+Each client sends its environment and working directory once, during the connection handshake. `fleetcom` uses this launch context for that client's subsequent spawns, reruns, and session loads. See [Security](#security) for persisted state.
 
 ### Scrollback depth is fixed per supervisor
 
-Per-task scrollback depth is resolved once, at supervisor startup:
+Each supervisor resolves the per-task scrollback depth once, at startup:
 
 | Order | Condition | Depth |
 | -- | -- | -- |
@@ -199,7 +232,7 @@ Per-task scrollback depth is resolved once, at supervisor startup:
 | 2 | `FLEETCOM_SCROLLBACK` parses as a whole number | that value, clamped to 100,000 |
 | 3 | otherwise | 2,000 |
 
-Set `0` to disable scrollback. An unparseable `FLEETCOM_SCROLLBACK` is treated as 2,000 without failing daemon startup. Depth is resolved at daemon startup from the inherited environment. To change it, stop the current daemon with `fleetcom --kill` first. With `--foreground`, depth is resolved in-process for each invocation.
+Set `0` to disable scrollback. An unparseable `FLEETCOM_SCROLLBACK` is treated as 2,000, and daemon startup does not fail. The daemon resolves the depth at startup from its inherited environment; to change the depth, stop the current daemon with `fleetcom --kill` first. With `--foreground`, the depth is resolved in-process for each invocation.
 
 ### Client and daemon protocol versions must match
 
@@ -207,15 +240,21 @@ Mismatched versions are rejected during the handshake. Stop an incompatible daem
 
 ### The daemon serves one client at a time
 
-When you run a second `fleetcom`, a waiting notice is printed. You can attach once the active client disconnects (`q`). Press `Ctrl-C` while waiting to abort without affecting the daemon.
+A second `fleetcom` prints a waiting notice and can attach once the active client disconnects (`q`). Press `Ctrl-C` while waiting to abort without affecting the daemon.
 
 ### Shutdown is graceful-first
 
-On `X`, `Q`, `--kill`, or a daemon shutdown signal, `SIGTERM` is sent to each task's *process group*, then `SIGKILL` after two seconds. Exited leaders remain unreaped through escalation, reserving the process-group IDs so background children remain signalable. On full shutdown (`Q`/`--kill`), one shared grace period is required even when all listed tasks have finished or exited on `TERM`; with no tasks left to clean up, shutdown is immediate. Original escalation timers are retained for tasks already terminating. A child created by `cmd &` in a non-interactive shell normally remains in its parent's group. A process that calls `setsid` or otherwise leaves the group is outside the sweep and must be terminated separately.
+On `X`, `Q`, `--kill`, or a daemon shutdown signal, `fleetcom` sends `SIGTERM` to each task's *process group*, then `SIGKILL` after two seconds.
+
+- Exited leaders remain unreaped through escalation. This reserves their process-group IDs, so background children remain signalable.
+- On full shutdown (`Q`/`--kill`), one shared grace period is required even when all listed tasks have finished or exited on `TERM`. With no tasks left to clean up, shutdown is immediate.
+- Original escalation timers are retained for tasks already terminating.
+- A child created by `cmd &` in a non-interactive shell normally remains in its parent's group.
+- A process that calls `setsid` or otherwise leaves the group is outside the sweep and must be terminated separately.
 
 ### `--foreground` is ephemeral
 
-Run the core in-process with no daemon. Tasks are terminated when you quit; you cannot reattach later.
+With `--foreground`, the core runs in-process, with no daemon. Tasks are terminated when you quit, and you cannot reattach later.
 
 ### Signalling the daemon is a clean shutdown
 
