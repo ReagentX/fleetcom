@@ -399,7 +399,7 @@ mod tests {
     use super::*;
     use crate::{
         emulator::Emulator,
-        harness::summary::{ClaudeSummary, CodexSummary, GrokSummary, OmpSummary},
+        harness::summary::{AgySummary, ClaudeSummary, CodexSummary, GrokSummary, OmpSummary},
         testutil::corpus_emulator,
     };
 
@@ -1074,6 +1074,52 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Combine agy's screens with its records. Prefer the status row to the title, and
+    /// the title to the program's name, which is used only without either. No status
+    /// row is painted while a reply streams: expect the title then, still as working.
+    #[test]
+    fn agy_screens_combine_with_its_records() {
+        let working = &include_bytes!("../tests/corpus/preview_agy_working.bin")[..];
+        let idle = &include_bytes!("../tests/corpus/preview_agy_idle.bin")[..];
+        let done = &include_bytes!("../tests/corpus/preview_agy_done.bin")[..];
+        // Reply text directly above the composer, as in a streaming turn.
+        let reply = &include_bytes!("../tests/corpus/preview_agy_subagent.bin")[..];
+        let approval = &include_bytes!("../tests/corpus/preview_agy_approval.bin")[..];
+        let dialog = &include_bytes!("../tests/corpus/preview_agy_model_dialog.bin")[..];
+
+        let title = format!(":title={}", B64.encode("Kite story"));
+        let both = format!("{title}:msg={}", B64.encode("Run echo?"));
+        for (name, screen, state, fields, text) in [
+            ("working", working, "working", "", "Running command..."),
+            ("working", working, "working", &title, "Running command..."),
+            ("idle", idle, "idle", "", "Antigravity CLI"),
+            ("idle", idle, "idle", &title, "Kite story"),
+            ("done", done, "done", &title, "Kite story"),
+            ("done", done, "done", &both, "Run echo?"),
+            ("reply", reply, "working", "", "Antigravity CLI"),
+            ("reply", reply, "working", &title, "Kite story"),
+            ("approval", approval, "blocked", &both, "Run echo?"),
+            ("dialog", dialog, "idle", &title, "Kite story"),
+        ] {
+            let mut emu = corpus_emulator();
+            emu.process(screen);
+            emu.process(format!("\x1b]7501;state={state}{fields}:app=antigravity\x07").as_bytes());
+            let p = PreviewState::new()
+                .resolve(Instant::now(), &emu, Some(&AgySummary))
+                .clone();
+            assert_eq!(
+                (p.text, p.source, p.working, p.awaits_user),
+                (
+                    format!("Gemini Helium (low) · {text}"),
+                    PreviewSource::Anchor,
+                    state == "working",
+                    state == "blocked"
+                ),
+                "{name} {state} {fields:?}"
+            );
         }
     }
 

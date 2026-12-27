@@ -1,0 +1,39 @@
+[2J[H
+     ▄▀▀▄
+    ▀▀▀▀▀▀
+   ▀▀▀▀▀▀▀▀
+  ▄▀▀    ▀▀▄
+ ▄▀▀      ▀▀▄
+
+ Welcome to the Antigravity CLI. You are currently not signed in.
+
+
+      ▄▀▀▄        Antigravity CLI 1.6.4
+     ▀▀▀▀▀▀       developer@example.comxxxx (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini Helium (Low)
+   ▄▀▀    ▀▀▄     /work/projects/example/sample-sample-sample-sample-sampl
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use invoke_subagent to start one subagent that runs `sleep 5` and replies hi. Wait for it, then write a 200 word
+  story about a lamp.
+
+● Spawned 1 subagent (ctrl+o to expand)
+
+  I've started the subagent to run sleep 5 and reply "hi". I'll write the story about a lamp once it finishes.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● Agent(self: Sleep and Greet Worker) · Gemini Helium  Sleep for 5 seconds · 2s
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                        auto · Gemini Helium · low · 1 subagent · /agents
+
+
+
+
+
+
+
+
+
