@@ -50,7 +50,7 @@ A session file is a JSON object with three fields:
 There are two entry forms, one for each launch mode:
 
 - A **literal** entry is a typed command. Use a bare string without labels or marks, or an object with `cmd` and optional `group`, `name`, `tagged`, `flagship`, and `stopped` fields. When you load a literal entry, `fleetcom` runs the stored text unchanged through your shell: even `"claude"` is a literal command.
-- A **managed** entry is an object with `agent`, the registered program word (`claude`, `codex`, `grok`, or `omp`), plus optional `resume`, `group`, `name`, `tagged`, `flagship`, and `stopped` fields. Tasks launched from the Agent page are saved in this form. Load a managed entry with `resume` to reopen the stored session ID, or without it to start a fresh conversation. See [Agent session resume](agent-resume.md).
+- A **managed** entry is an object with `agent`, the registered program word (`claude`, `codex`, `grok`, `omp`, or `agy`), plus optional `resume`, `group`, `name`, `tagged`, `flagship`, and `stopped` fields. Tasks launched from the Agent page are saved in this form. Load a managed entry with `resume` to reopen the stored session ID, or without it to start a fresh conversation. See [Agent session resume](agent-resume.md).
 
 Use the string form for a live command with no group, no name, and no mark. String and object entries can appear in the same directory array.
 

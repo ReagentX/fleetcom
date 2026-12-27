@@ -12,7 +12,7 @@ Use this guide for installation from source, storage paths, lifecycle details, a
 - [Commands](commands.md): every key and launch flag, including the routing mechanics
 - [How it works](how-it-works.md): the PTY emulation, input routing, and activity grouping
 - [Sessions](sessions.md): the task recipe format and storage location
-- [Agent session resume](agent-resume.md): capturing and resuming supported `claude`, `codex`, `grok`, and `omp` sessions
+- [Agent session resume](agent-resume.md): capturing and resuming supported `claude`, `codex`, `grok`, `omp`, and `agy` sessions
 - [Storage paths](#storage-paths): runtime and session paths
 - [First-run walkthrough](#first-run-walkthrough): a first run, start to finish
 - [Security](#security): the trust boundary, on-disk state, and what is not protected
@@ -184,7 +184,7 @@ Press `w`, type a name, and press `Enter` to save the fleet as a [session](sessi
 | `<sessions>/<name>.json` | `0600` | directories, commands, managed agents and their session IDs, groups, display names, tags, the flagship, stopped flags |
 | `<sessions>/recovery/` | `0700` | [automatic snapshots](sessions.md#recovery) |
 | `<sessions>/recovery/<snapshot>.json` | `0600` | one automatic session recipe |
-| `<capture-root>/<pid>-<nonce>/` | `0700` | [agent hook, notifier, and extension-module assets plus per-run capture payloads](agent-resume.md#capture-state-and-isolation) |
+| `<capture-root>/<pid>-<nonce>/` | `0700` | [agent hook, notifier, extension-module, and title-command assets plus per-run capture payloads](agent-resume.md#capture-state-and-isolation) |
 
 Saves are atomic: a mode-`0600` temporary file is written in the destination directory, synced, then renamed over the target. No partial or world-readable recipe is exposed. New session and recovery directories are created with mode `0700`. On each save, group and other permissions are removed from the destination directory.
 

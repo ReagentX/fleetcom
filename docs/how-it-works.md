@@ -31,7 +31,7 @@ When a running task produces no PTY output for 10 s, `fleetcom` marks it Idle an
 
 An agent can keep working while its PTY is quiet, so an active turn is marked `●` regardless of output timing. `fleetcom` determines agent activity from one of two sources:
 
-- **OSC 7501 reports,** for `claude`, `codex`, `omp`, and, outside Terminal.app and tmux, `grok`.
+- **OSC 7501 reports,** for `claude`, `codex`, `omp`, `agy`, and, outside Terminal.app and tmux, `grok`.
 - **The CLI's spinner row or title frame,** otherwise.
 
 The same activity indicators are available for hand-typed commands and Agent-page launches.
@@ -44,9 +44,11 @@ The same activity indicators are available for hand-typed commands and Agent-pag
 
 **Anchor tier.** `fleetcom` classifies both OSC 7501 reports and screen-derived agent statuses as `anchor`, the top tier, and prefers the report when both are available. After losing a report, it displays any remaining screen-derived status immediately, because both sources have the same rank.
 
-**Reported status.** `fleetcom` sets `●` from the reported state and uses the report's message as preview text, with two exceptions: it prefixes an `error` message with `error:`, and for an `idle` report it always takes the text from the screen. Without a message:
+**Reported status.** `fleetcom` sets `●` from the reported state and uses the report's message as preview text, with two exceptions: it prefixes an `error` message with `error:`, and it ignores the message of an `idle` report. Without a message:
 
 - For `blocked` and `error` reports, it shows a generic label, such as `awaiting approval` or `error`.
-- For other states, it takes the text from the screen.
+- For other states, it takes the text of a recognized turn in progress on the screen, then the reported conversation title, then any other text from the screen.
+
+Of the supported agents, only `agy` reports a title for its main conversation.
 
 `fleetcom` reads Claude's on-disk registry only for the session ID.

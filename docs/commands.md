@@ -14,7 +14,7 @@ Choose the operating mode with launch arguments. Use keys to control the dashboa
 | `fleetcom --help` / `-h` | Print usage and exit |
 | `fleetcom --version` / `-V` | Print the version and exit |
 
-`--daemon` and `--codex-notify-v1` are internal. `fleetcom` starts the daemon automatically when needed. The notifier injected into managed `codex` tasks runs the notify mode; see [agent session resume](agent-resume.md#codex). The first non-`-` argument is treated as the session name; a second is rejected.
+`--daemon`, `--codex-notify-v1`, and `--agy-state-v1` are internal. `fleetcom` starts the daemon automatically when needed. The notifier injected into managed `codex` tasks runs the notify mode; see [agent session resume](agent-resume.md#codex). The state mode is run by the title command injected into managed `agy` tasks; see [agent session resume](agent-resume.md#agy). The first non-`-` argument is treated as the session name; a second is rejected.
 
 ## Dashboard
 
@@ -145,7 +145,7 @@ Press uppercase `U` to upgrade a managed agent marked [`↑`](#status-glyphs). `
 
 - you launched the agent with a session ID to resume,
 - the agent has reported a turn, or
-- you opened an existing conversation in Claude or omp during this run.
+- you opened an existing conversation in Claude, omp, or agy during this run.
 
 Otherwise, `fleetcom` starts a fresh conversation.
 
@@ -327,7 +327,7 @@ The source of the task's dashboard preview is given in the footer's `preview:` s
 
 On the alternate screen, expect any current title, normalized when its format is recognized. On the primary screen, expect a retained title only when the task's agent adapter recognizes and normalizes it; otherwise, expect `floor`.
 
-For screen matches, look for rules such as `claude:spinner` or `codex:approval-menu`. For OSC 7501 reports, look for `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, or `osc7501:error`. `fleetcom` gives a reported status precedence over every screen match. When a report has no message, a generic label is shown for `blocked` and `error`, and for other states preview text is taken from the next qualifying source. For an `idle` report, preview text is always taken from that source.
+For screen matches, look for rules such as `claude:spinner` or `codex:approval-menu`. For OSC 7501 reports, look for `osc7501:working`, `osc7501:blocked`, `osc7501:done`, `osc7501:idle`, or `osc7501:error`. `fleetcom` gives a reported status precedence over every screen match. When a report has no message, a generic label is shown for `blocked` and `error`, and for other states preview text is taken from a recognized turn in progress on the screen, then from the reported conversation title, then from the next qualifying source. For an `idle` report, preview text is always taken in that order, and any message is ignored. Of the supported agents, only `agy` reports a title for its main conversation.
 
 ## Attached
 
