@@ -29,10 +29,10 @@ When a running task produces no PTY output for 10 s, `fleetcom` marks it Idle an
 
 ## Agent activity
 
-An agent can keep working while its PTY is quiet, so an active turn is marked `●` regardless of output timing. `fleetcom` determines agent activity from one of two sources:
+You can go several seconds without seeing any PTY output during an active turn. To distinguish an active turn (`●`) from an idle agent, we check two sources in order.
 
-- **OSC 7501 reports,** for `claude`, `codex`, `omp`, and, outside Terminal.app and tmux, `grok`.
-- **The CLI's spinner row or title frame,** otherwise.
+1. We use **OSC 7501 reports** for `claude`, `codex`, `omp`, and `agy`. Outside Terminal.app and tmux, we also use them for `grok`.
+2. Without a report, we look for a **spinner row or title frame**.
 
 The same activity indicators are available for hand-typed commands and Agent-page launches.
 
@@ -44,9 +44,11 @@ The same activity indicators are available for hand-typed commands and Agent-pag
 
 **Anchor tier.** `fleetcom` classifies both OSC 7501 reports and screen-derived agent statuses as `anchor`, the top tier, and prefers the report when both are available. After losing a report, it displays any remaining screen-derived status immediately, because both sources have the same rank.
 
-**Reported status.** `fleetcom` sets `●` from the reported state and uses the report's message as preview text, with two exceptions: it prefixes an `error` message with `error:`, and for an `idle` report it always takes the text from the screen. Without a message:
+**Reported status.** We use the reported state to decide whether to display `●` and the reported message for the preview. We prefix an `error` message with `error:` and ignore any `idle` message.
 
-- For `blocked` and `error` reports, it shows a generic label, such as `awaiting approval` or `error`.
-- For other states, it takes the text from the screen.
+- For `blocked` or `error` without a message, we display a generic label such as `awaiting approval` or `error`.
+- For `idle`, and for `working` or `done` without a message, we prefer the current step on screen to the reported conversation title. Without either, we use the next qualifying screen preview.
+
+Among supported agents, we receive an OSC 7501 title for the main conversation only from `agy`.
 
 `fleetcom` reads Claude's on-disk registry only for the session ID.

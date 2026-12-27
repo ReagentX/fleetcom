@@ -39,6 +39,14 @@
 //!   sub-agents share the handlers and their IDs are not resumable, and only
 //!   when `sessionFile` exists on disk. Skip unset or empty capture paths and
 //!   ignore all errors.
+//! - `agy`: override only `title` for this session through
+//!   `--settings <agy-settings.json>`. On each state change, run
+//!   `"$FLEETCOM_BINARY" --agy-state-v1 "$PPID"` through `sh -c` with the session JSON
+//!   on stdin. Discard all output and exit 0 regardless of the validator's exit
+//!   status. For a valid conversation UUID,
+//!   atomically replace the capture file with `<pid>\n<uuid>`. Otherwise, keep the
+//!   previous capture. In v1, omit the trailing newline and all other fields, including
+//!   the account email. On read, require the task leader's PID.
 
 use std::{
     fs, io,
@@ -173,6 +181,30 @@ fn claude_settings_json() -> String {
     .dump()
 }
 
+/// Run through `sh -c` on each state change with the session JSON on stdin.
+///
+/// Discard stdout and stderr, including diagnostics for a missing executable.
+/// Otherwise, the user would see any text on stdout in the terminal title.
+///
+/// Exit 0 even on a missing executable, an older release without the flag, or a rejected
+/// state. We routinely reject states without an ID. According to the agy documentation,
+/// after 30 consecutive failures we lose `statusLine` for the rest of the session. Assume
+/// the same limit for `title`.
+const AGY_TITLE_COMMAND: &str =
+    r#"exec >/dev/null 2>&1; "$FLEETCOM_BINARY" --agy-state-v1 "$PPID"; exit 0"#;
+
+/// Override only `title`. Enable it explicitly in case the user saved `"enabled": false`.
+fn agy_settings_json() -> String {
+    jzon::object! {
+        "title": {
+            "type": "command",
+            "command": AGY_TITLE_COMMAND,
+            "enabled": true,
+        },
+    }
+    .dump()
+}
+
 /// Platform capture root: `dirs::runtime_dir()/fleetcom`, then
 /// `dirs::cache_dir()/fleetcom/run`. Those fallbacks are not
 /// `daemon::resolve_runtime_dir`. Call this from the supervisor only when
@@ -226,14 +258,14 @@ pub struct CaptureAssets {
     claude_settings: PathBuf,
     codex_notify: PathBuf,
     omp_capture: PathBuf,
+    agy_settings: PathBuf,
 }
 
 impl CaptureAssets {
-    /// Create `root` and a private `<root>/<pid>-<nonce>` namespace. The
-    /// namespace uses mode `0700`; its Claude settings and omp module use
-    /// `0600`, and its executable Codex notifier uses `0700`. Dead-owner
-    /// namespaces are reaped before the new namespace is created; other root
-    /// entries remain.
+    /// Create `root` and remove namespaces of dead processes before creating a private
+    /// `<root>/<pid>-<nonce>` namespace. Leave other entries alone. Use mode `0700` for
+    /// the namespace and the executable Codex notifier, and `0600` for the Claude and agy
+    /// settings and the omp module.
     pub fn install(root: &Path, pid: u32) -> io::Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -270,11 +302,16 @@ impl CaptureAssets {
         fs::write(&omp_capture, OMP_CAPTURE_MODULE)?;
         fs::set_permissions(&omp_capture, fs::Permissions::from_mode(0o600))?;
 
+        let agy_settings = dir.join("agy-settings.json");
+        fs::write(&agy_settings, agy_settings_json())?;
+        fs::set_permissions(&agy_settings, fs::Permissions::from_mode(0o600))?;
+
         Ok(Self {
             dir,
             claude_settings,
             codex_notify,
             omp_capture,
+            agy_settings,
         })
     }
 
@@ -287,6 +324,7 @@ impl CaptureAssets {
             claude_settings: self.claude_settings.clone(),
             codex_notify: self.codex_notify.clone(),
             omp_capture: self.omp_capture.clone(),
+            agy_settings: self.agy_settings.clone(),
             fleetcom_binary: fleetcom_binary(),
         }
     }
@@ -327,7 +365,7 @@ mod tests {
             fixtures::{ID, OTHER},
             omp::Omp,
         },
-        testutil::{dead_pid, install_fake_notifier, temp, write_executable},
+        testutil::{agy_state, dead_pid, install_fake_notifier, temp, write_executable},
     };
 
     /// Events registered in the `omp` module, in registration order.
@@ -415,6 +453,8 @@ console.log(Object.keys(handlers).join(" "));
         assert_eq!(mode(&assets.codex_notify), 0o700);
         // omp imports the module rather than executing it.
         assert_eq!(mode(&assets.omp_capture), 0o600);
+        assert_eq!(assets.agy_settings, ns.join("agy-settings.json"));
+        assert_eq!(mode(&assets.agy_settings), 0o600);
     }
 
     /// Installation creates a distinct namespace, reapplies the root mode, and
@@ -445,6 +485,10 @@ console.log(Object.keys(handlers).join(" "));
             OMP_CAPTURE_MODULE
         );
         assert!(OMP_CAPTURE_MODULE.contains(CAPTURE_ENV));
+        assert_eq!(
+            fs::read_to_string(&second.agy_settings).unwrap(),
+            agy_settings_json()
+        );
         assert_eq!(
             fs::read_to_string(&first.claude_settings).unwrap(),
             "garbage",
@@ -806,6 +850,87 @@ console.log(Object.keys(handlers).join(" "));
         assert_eq!(Claude.parse_capture(&written, Some(parent + 1)), None);
     }
 
+    /// Enable only the `title` override. Refer to the executable by environment variable
+    /// so we don't embed a path in the command.
+    #[test]
+    fn agy_settings_hold_only_an_enabled_title_command() {
+        let parsed = jzon::parse(&agy_settings_json()).expect("the overlay must be valid JSON");
+        let keys: Vec<&str> = parsed.entries().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["title"]);
+        let title = &parsed["title"];
+        assert_eq!(title.entries().count(), 3);
+        assert_eq!(title["type"].as_str(), Some("command"));
+        assert_eq!(title["enabled"].as_bool(), Some(true));
+        assert_eq!(
+            title["command"].as_str(),
+            Some(r#"exec >/dev/null 2>&1; "$FLEETCOM_BINARY" --agy-state-v1 "$PPID"; exit 0"#)
+        );
+    }
+
+    /// Run the configured title command through `/bin/sh -c` with the session JSON on
+    /// stdin. Forward the parent PID and state unchanged. Expect no output and exit 0
+    /// even on a validator error, a missing executable, or an empty or unset path.
+    #[test]
+    fn title_command_from_settings_forwards_the_state_silently_and_succeeds() {
+        let root = temp("assets_agy_title");
+        let assets = CaptureAssets::install(&root, std::process::id()).unwrap();
+        let cap = assets.paths_for(8, 0).capture_file;
+        let text = fs::read_to_string(&assets.agy_settings).unwrap();
+        let parsed = jzon::parse(&text).unwrap();
+        let command = parsed["title"]["command"]
+            .as_str()
+            .expect("settings must carry the title command");
+        let state = agy_state(ID);
+
+        let run = |binary: Option<&Path>| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c")
+                .arg(command)
+                .env(CAPTURE_ENV, &cap)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            match binary {
+                Some(path) => cmd.env(BINARY_ENV, path),
+                None => cmd.env_remove(BINARY_ENV),
+            };
+            let mut child = cmd.spawn().unwrap();
+            // Ignore a broken pipe if we lose the reader before writing to stdin. Check
+            // the forwarded bytes separately with a working executable.
+            let _ = child.stdin.take().unwrap().write_all(state.as_bytes());
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(out.status.code(), Some(0), "{binary:?}: {out:?}");
+            assert!(
+                out.stdout.is_empty() && out.stderr.is_empty(),
+                "{binary:?}: {out:?}"
+            );
+        };
+
+        // Include a space in the path to test quoting.
+        let binary = root.join("fake fleetcom");
+        let (argv, stdin) = (root.join("argv"), root.join("stdin"));
+        write_executable(
+            &binary,
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\ncat > '{}'\necho title\necho failure >&2\nexit 3",
+                argv.display(),
+                stdin.display()
+            ),
+        );
+        run(Some(&binary));
+        assert_eq!(
+            fs::read_to_string(&argv).unwrap(),
+            format!("--agy-state-v1\n{}\n", std::process::id()),
+            "the stamp must be the PID of the process that ran the command"
+        );
+        assert_eq!(fs::read_to_string(&stdin).unwrap(), state);
+
+        for binary in [Some(root.join("gone")), Some(PathBuf::new()), None] {
+            run(binary.as_deref());
+        }
+        assert!(!cap.exists(), "nothing may write the slot but the binary");
+    }
+
     /// Check the `omp` module without a JavaScript runtime: require both
     /// validation checks before the sole write, then rename the file.
     #[test]
@@ -975,6 +1100,7 @@ console.log(Object.keys(handlers).join(" "));
         assert_eq!(
             names,
             [
+                "agy-settings.json",
                 "claude-settings.json",
                 "codex-notify.sh",
                 "omp-capture.js",
@@ -1020,6 +1146,7 @@ console.log(Object.keys(handlers).join(" "));
         assert_eq!(paths.claude_settings, ns.join("claude-settings.json"));
         assert_eq!(paths.codex_notify, ns.join("codex-notify.sh"));
         assert_eq!(paths.omp_capture, ns.join("omp-capture.js"));
+        assert_eq!(paths.agy_settings, ns.join("agy-settings.json"));
         // The test executable is a regular file with an execute bit.
         assert_eq!(
             paths.fleetcom_binary,

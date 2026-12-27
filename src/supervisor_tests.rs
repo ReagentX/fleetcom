@@ -2192,7 +2192,7 @@ mode=$(/bin/cat "$d/mode" 2>/dev/null)
 trap '/bin/rm -f "$rec"; while [ -e "$d/hold" ]; do /bin/sleep 0.01; done; exit 143' TERM
 [ "$mode" = deaf ] && trap '' TERM
 if [ -e "$d/opened" ]; then
-  {{ [ '{name}' = claude ] && printf '%s\n' $$; /bin/cat "$d/opened"; }} > "$FLEETCOM_CAPTURE_FILE"
+  {{ case '{name}' in claude|agy) printf '%s\n' $$ ;; esac; /bin/cat "$d/opened"; }} > "$FLEETCOM_CAPTURE_FILE"
 fi
 : > "$d/ready.$$"
 case "$mode" in
@@ -2501,8 +2501,9 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
     assert!(!argv[1].contains("--resume"), "{argv:#?}");
 }
 
-/// Resume the captured conversation after the user enters `/resume` in fresh Claude
-/// or Omp, even before a turn. Start Claude fresh if we captured only its startup hook.
+/// After `/resume` in a fresh Claude, omp, or agy session, reopen the captured
+/// conversation on upgrade even before a turn. With only Claude's startup hook, start
+/// fresh.
 #[test]
 fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
@@ -2518,10 +2519,14 @@ fn upgrade_resumes_a_conversation_opened_without_a_turn() {
             format!(r#"{{"reason":"session_switch","sessionId":"{OPENED}"}}"#),
             true,
         ),
+        // Prefix the ID with the task leader's PID in the stub, as for Claude.
+        ("agy", OPENED.to_string(), true),
     ];
     for (n, (agent, payload, resumes)) in cases.into_iter().enumerate() {
         let dir = scratch(&format!("upgrade_opened_{n}"));
-        std::fs::write(dir.join("opened"), format!("{payload}\n")).unwrap();
+        // Omit the trailing newline for agy's v1 format. We can parse the Claude and omp
+        // JSON without it too.
+        std::fs::write(dir.join("opened"), payload).unwrap();
         let (mut s, id) = stub_fleet(&dir, agent, None);
         make_stale(&mut s, &dir, agent, id);
         assert_eq!(

@@ -23,9 +23,9 @@
 //! Status-shaped text can also appear in scrollback or conversation content. In each
 //! matcher, distinguish live status from that content:
 //!
-//! 1. Locate the chrome region structurally (claude's separator-pair input
-//!    box, codex's composer, grok's bordered input box) and limit status
-//!    candidates relative to it.
+//! 1. Locate the input area by its structure. Look for Claude's pair of separators,
+//!    Codex's composer, Grok's bordered input box, or agy's ruled composer. Only
+//!    consider status rows in the expected positions relative to that area.
 //! 2. Return `None` when the expected structure is absent or inconsistent.
 //! 3. Preserve CLI-generated ellipsis truncation.
 //!
@@ -33,9 +33,9 @@
 //! and key hints; preserve the CLI's status text. Synthesize `awaiting approval`
 //! only for approval menus (Claude's dialog and Codex's modal), omp's `!` title
 //! (its only on-screen blocked signal), and grok's blocked titles (`⚠ Action required`,
-//! `Running Plan: Exit`, `Waiting for answers: …`). For grok's blocked states, normalize
-//! the announced title; no structural match exists for them. See `tests/corpus`
-//! for supported screen structures.
+//! `Running Plan: Exit`, `Waiting for answers: …`). For Grok, use the window title
+//! because we cannot identify these states from the screen layout. For an agy composer
+//! without a status row, return the program name. See `tests/corpus` for examples.
 
 use crate::preview::SummaryAdapter;
 
@@ -60,14 +60,14 @@ pub enum RuleState {
 /// classification in the corpus test.
 pub fn rule_state(rule: &str) -> Option<RuleState> {
     match rule {
-        "claude:spinner" | "codex:working" | "grok:spinner" | "osc7501:working" => {
+        "claude:spinner" | "codex:working" | "grok:spinner" | "agy:spinner" | "osc7501:working" => {
             Some(RuleState::Working)
         }
         "claude:approval-menu" | "codex:approval-menu" | "osc7501:blocked" => {
             Some(RuleState::AwaitsUser)
         }
-        "claude:waiting" | "codex:ran" | "codex:worked" | "grok:worked" | "osc7501:done"
-        | "osc7501:idle" | "osc7501:error" => Some(RuleState::Other),
+        "claude:waiting" | "codex:ran" | "codex:worked" | "grok:worked" | "agy:idle"
+        | "osc7501:done" | "osc7501:idle" | "osc7501:error" => Some(RuleState::Other),
         _ => None,
     }
 }
@@ -951,6 +951,140 @@ impl SummaryAdapter for OmpSummary {
             _ => None,
         }
     }
+}
+
+// ------------------------------------------------------------------- agy --
+
+/// Effort levels from `agy --help` in version 1.6.4.
+const AGY_EFFORT: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
+
+/// On agy 1.6.4's default primary screen, locate the composer with [`agy_composer`] and
+/// read the status row above it.
+///
+/// ```text
+/// ⣯ Running command... 3s
+/// └ Tip: Press shift+tab to cycle modes (default, accept-edits, plan).
+/// ▸ and three (alt+m to send immediately)
+/// ────────────────────────────────────────────────────────────────────
+/// >
+/// ────────────────────────────────────────────────────────────────────
+/// esc to cancel                             auto · Gemini Helium · low
+/// ```
+///
+/// Prefer the state reported over OSC 7501 for activity. Use the screen to get the text
+/// of the current step. While streaming a reply, we see no status row, so don't infer
+/// inactivity from `agy:idle`. Under fleetcom, we get no window title to normalize.
+pub struct AgySummary;
+
+impl SummaryAdapter for AgySummary {
+    /// Return the status text under `agy:spinner`. With a composer but no status row,
+    /// return the header text `Antigravity CLI` under `agy:idle`. Otherwise, in an
+    /// untitled conversation we'd display the footer's key hints. Return `None` without a
+    /// usable composer, as on approval and dialog screens.
+    fn live_preview(&self, rows: &[String]) -> Option<(String, &'static str)> {
+        let top = agy_composer(rows)?;
+        Some(match agy_status(&rows[..top]) {
+            Some(text) => (text, "agy:spinner"),
+            None => ("Antigravity CLI".to_string(), "agy:idle"),
+        })
+    }
+
+    fn model_label(&self, rows: &[String]) -> Option<String> {
+        agy_footer_label(rows)
+    }
+}
+
+/// Match only `─` characters starting at column 0. Accept any nonzero width because we
+/// see full-width rules even at 38 columns.
+fn agy_rule(row: &str) -> bool {
+    !row.is_empty() && row.chars().all(|c| c == '─')
+}
+
+/// Scan from the bottom for two consecutive rules of equal width around a draft
+/// ([`agy_draft`]). Return the top rule's index only after checking the rows below the
+/// pair with [`agy_below_composer`]. On a mismatch, stop. We may be looking at a dialog
+/// below the composer or at conversation text.
+fn agy_composer(rows: &[String]) -> Option<usize> {
+    let rules: Vec<usize> = (0..rows.len()).filter(|&i| agy_rule(&rows[i])).collect();
+    let (top, bottom) = rules
+        .windows(2)
+        .rev()
+        .map(|pair| (pair[0], pair[1]))
+        .find(|&(top, bottom)| rows[top] == rows[bottom] && agy_draft(&rows[top + 1..bottom]))?;
+    agy_below_composer(&rows[bottom + 1..], &rows[bottom]).then_some(top)
+}
+
+/// Require `>` or `> text` at column 0. For a multiline draft, accept only blank or
+/// indented continuation rows.
+fn agy_draft(rows: &[String]) -> bool {
+    rows.split_first().is_some_and(|(head, rest)| {
+        (head == ">" || head.starts_with("> "))
+            && rest.iter().all(|r| r.is_empty() || r.starts_with(' '))
+    })
+}
+
+/// Allow a footer and, immediately above it, an optional subagent panel of indented rows
+/// followed by another `rule`. Check below the composer to rule out two false matches for
+/// [`agy_draft`].
+///
+/// - Between two prompt echoes, we can mistake a prompt and an indented reply for a
+///   draft. Check for `> prompt` just below the second rule.
+/// - With `/model` open, we can still see the composer above several rows of dialog text.
+fn agy_below_composer(below: &[String], rule: &str) -> bool {
+    let footer = match below.iter().position(|r| r == rule) {
+        Some(end) if below[..end].iter().all(|r| r.starts_with(' ')) => &below[end + 1..],
+        _ => below,
+    };
+    footer.first().is_none_or(|r| !r.starts_with('>'))
+        && footer.iter().skip(1).all(String::is_empty)
+}
+
+/// Scan upward from the composer. Skip blank rows, `└ ` tips, and `▸ ` queued messages.
+/// Test only the next row for a status to avoid matching earlier conversation text.
+///
+/// Strip the spinner frame and elapsed time. Require and keep the final ASCII `...`,
+/// including on truncated text.
+fn agy_status(above: &[String]) -> Option<String> {
+    let row = above
+        .iter()
+        .rfind(|r| !(r.is_empty() || r.starts_with("└ ") || r.starts_with("▸ ")))?;
+    let text = after_frame(row, braille_frame)?;
+    let text = match text.rsplit_once("... ") {
+        Some((head, counter)) if agy_elapsed(counter) => &text[..head.len() + "...".len()],
+        _ => text,
+    };
+    text.strip_suffix("...")
+        .is_some_and(|words| !words.trim().is_empty())
+        .then(|| text.to_string())
+}
+
+/// Recognize an elapsed time such as `4s`. We observed only durations under a minute. For
+/// longer turns, also accept `h` and `m` with or without spaces between fields.
+fn agy_elapsed(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && s.ends_with(['h', 'm', 's'])
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | 'h' | 'm' | 's'))
+}
+
+/// `esc to cancel        auto · Gemini Helium · low · 1 subagent` → `Gemini Helium (low)`.
+/// Read `[mode · ]model · effort[ · …]` from the right side of the last nonblank row. Use
+/// the segment before the first [`AGY_EFFORT`] word as the model. We can read the footer
+/// even under a dialog, so don't require a composer.
+///
+/// Split at the last pair of spaces, with or without a hint on the left. Ignore a
+/// two-space indent alone to avoid matching replies or left-hand hints. Return `None` for
+/// a custom status line without an effort segment or a narrow screen without the right
+/// half of the footer.
+fn agy_footer_label(rows: &[String]) -> Option<String> {
+    let (left, right) = rows.iter().rfind(|r| !r.is_empty())?.rsplit_once("  ")?;
+    if left.is_empty() {
+        return None;
+    }
+    let segs: Vec<&str> = right.split(" · ").collect();
+    let effort = segs.iter().position(|seg| AGY_EFFORT.contains(seg))?;
+    let model = segs[effort.checked_sub(1)?];
+    (!model.is_empty()).then(|| format!("{model} ({})", segs[effort]))
 }
 
 #[cfg(test)]

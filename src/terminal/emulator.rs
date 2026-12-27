@@ -1911,6 +1911,7 @@ mod tests {
             emu.program_status(),
             Some(&ProgramStatus {
                 state: State::Blocked(Some(Kind::Question)),
+                title: None,
                 msg: Some("Pick a color".to_string()),
             })
         );
@@ -1919,6 +1920,7 @@ mod tests {
             emu.program_status(),
             Some(&ProgramStatus {
                 state: State::Working,
+                title: None,
                 msg: None,
             }),
             "a later record replaces the whole status"

@@ -22,7 +22,7 @@ use std::{
 
 use super::{
     BINARY_ENV, CAPTURE_ENV, CapturePaths, Harness, NOTIFY_CHAIN_ENV, SpawnPlan, capture_id,
-    env_home, home_root, is_uuid,
+    env_home, home_root, is_uuid, replace_slot,
 };
 
 /// Use embedded mode to keep the conversation in the task's process, under `fleetcom`
@@ -148,20 +148,6 @@ fn arrival_root(payload: &str, home: Option<&Path>) -> Option<String> {
     }
     let thread = capture_id(&v, "thread-id")?;
     root_thread(&home_root(home, ".codex")?, &thread)
-}
-
-/// Write `root` to `<capture>.<pid>.tmp` beside the capture file and rename it over the
-/// destination to prevent reads of a partial slot. Remove the temporary file if either step
-/// fails.
-fn replace_slot(capture: &Path, root: &str) -> io::Result<()> {
-    let mut tmp = capture.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let result = fs::write(&tmp, root).and_then(|()| fs::rename(&tmp, capture));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
 }
 
 /// Resolve `thread` to the root thread of its session tree from the header of

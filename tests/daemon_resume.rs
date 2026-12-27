@@ -1,6 +1,6 @@
 //! Verify agent resume through managed launch, daemon framing, child instrumentation,
-//! persistence, and reload. Use stub `claude` and `codex` executables and an explicit
-//! handshake to keep all paths inside the scratch tree.
+//! persistence, and reload. Use stub `claude`, `codex`, and `agy` executables and an
+//! explicit handshake to keep all paths inside the scratch tree.
 
 mod common;
 
@@ -31,6 +31,19 @@ const CODEX_TITLE: &str = "019f5453-de9f-7e61-8c0d-1a2b3c4d5e6f";
 /// Root rollout header saved by the `codex` stub before notifying: `session_id` equals the
 /// thread's ID, and `source` is a string.
 const CODEX_HEADER: &str = r#"{"timestamp":"2026-10-04T17:49:56.012Z","ordinal":0,"type":"session_meta","payload":{"id":"019f5453-de22-7240-b2e5-0d32692aa6d9","session_id":"019f5453-de22-7240-b2e5-0d32692aa6d9","source":"cli"}}"#;
+
+/// Conversation ID reported by the `agy` stub.
+const AGY_ID: &str = "c8c4a5cc-0b32-4ba0-a6b4-6ed08c218e0d";
+
+/// Account email for the `agy` stub. Never store it in the capture file.
+const AGY_EMAIL: &str = "someone@example.com";
+
+/// Session JSON for the agy title command on `conversation`.
+fn agy_state(conversation: &str) -> String {
+    format!(
+        r#"{{"conversation_id":"{conversation}","session_id":"{conversation}","email":"{AGY_EMAIL}","cwd":"/w"}}"#
+    )
+}
 
 /// Notification JSON for a completed turn of `thread`.
 fn turn_complete(thread: &str) -> String {
@@ -133,6 +146,50 @@ fi"#,
         notified = s.root.join("codex-notified").display(),
     );
     write_executable(&s.bin().join("codex"), &body);
+}
+
+/// Install an `agy` stub and report only through the injected title command. Read the
+/// command from the `--settings` file and run it through `sh -c` with the state on stdin.
+/// Send a valid ID, then an empty ID to simulate a switch in Agent View. Record the
+/// output of both calls before renaming the argv file into place so we can wait for both
+/// reports by polling for that file.
+///
+/// Use `sed` to extract the only `"command":"…"` member in the compact JSON. To decode
+/// the escapes in this command, remove the backslash before each escaped character.
+fn install_agy_stub(s: &Scratch) {
+    let body = format!(
+        r#"settings=''
+prev=''
+for a in "$@"; do
+  [ "$prev" = --settings ] && settings="$a"
+  prev="$a"
+done
+title=$(sed -E 's/.*"command":"(([^"\\]|\\.)*)".*/\1/; s/\\(.)/\1/g' "$settings")
+for state in '{prompted}' '{switching}'; do
+  printf '%s' "$state" > '{root}/agy-state'
+  sh -c "$title" < '{root}/agy-state' >> '{root}/agy-output' 2>&1
+  printf 'exit %s\n' "$?" >> '{root}/agy-output'
+done
+printf '%s\n' "$@" > '{rec}.tmp'
+mv '{rec}.tmp' '{rec}'"#,
+        prompted = agy_state(AGY_ID),
+        switching = agy_state(""),
+        root = s.root.display(),
+        rec = s.record("agy").display(),
+    );
+    write_executable(&s.bin().join("agy"), &body);
+}
+
+/// Wait for the argv file, read it, then remove it before returning the arguments.
+fn take_agy_argv(s: &Scratch) -> Vec<String> {
+    let rec = s.record("agy");
+    assert!(
+        wait_until(Duration::from_secs(10), || rec.exists()),
+        "the agy stub never finished reporting"
+    );
+    let argv = std::fs::read_to_string(&rec).unwrap();
+    std::fs::remove_file(&rec).unwrap();
+    argv.lines().map(str::to_string).collect()
 }
 
 /// Parse a stub record into one argv vector per run.
@@ -346,6 +403,7 @@ fn codex_capture_file_drives_save_and_load_resumes() {
     assert_eq!(
         names,
         [
+            "agy-settings.json",
             "claude-settings.json",
             "codex-notify.sh",
             "omp-capture.js",
@@ -434,6 +492,117 @@ fn codex_notify_mode_runs_headless() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
+    assert_eq!(names, ["task-1-0.json"], "no temporary file may remain");
+}
+
+/// Run the injected title command with the daemon's executable. Save the ID from the task
+/// leader even after receiving an empty ID. On reload, resume the same conversation and
+/// reapply the overlay.
+#[test]
+fn agy_title_command_drives_save_and_load_resumes() {
+    let s = Scratch::new("agy");
+    install_agy_stub(&s);
+    let (_dir, mut daemon, mut stream) = start_daemon_raw("resume_agy", |_| {});
+    hello(&mut stream, &s);
+    let latest = drain_events(&stream);
+
+    stream
+        .write_all(&spawn_agent_frame("agy", &s.work()))
+        .unwrap();
+    let overlay = take_agy_argv(&s);
+    let settings = PathBuf::from(value_after(&overlay, "--settings"));
+    assert_daemon_namespaced(&settings, daemon.0.id(), "settings overlay", &overlay);
+    assert_eq!(
+        overlay,
+        ["--no-server", "--settings", settings.to_str().unwrap()],
+        "a bare spawn must receive the overlay and nothing else"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.root.join("agy-output")).unwrap(),
+        "exit 0\nexit 0\n",
+        "the title command prints nothing and succeeds, even for a refused state"
+    );
+    let slot = capture_slot(&s.runtime()).expect("the title command must write the slot");
+    let (stamp, id) = slot.split_once('\n').expect("the slot is stamped");
+    assert!(stamp.parse::<u32>().is_ok(), "{slot:?}");
+    assert_eq!(id, AGY_ID, "the ID must survive the empty report");
+    assert!(
+        namespace_files(&s.runtime())
+            .iter()
+            .all(|(name, contents)| !contents.contains(AGY_EMAIL) && !name.ends_with(".tmp")),
+        "neither the raw state nor a temporary file may stay in the namespace"
+    );
+
+    // Save after exit to verify we can still check the parent PID of the title command
+    // against the task leader's PID.
+    wait_sole_task_ok(&latest);
+    let recipe = save_once(&mut stream, &s.recipe("story"), "story");
+    assert!(
+        recipe.contains(&stopped_managed_entry("agy", AGY_ID)),
+        "the recipe must resume the captured conversation: {recipe}"
+    );
+
+    stream
+        .write_all(&control_frame(r#"{"t":"load","name":"story"}"#))
+        .unwrap();
+    stream
+        .write_all(&control_frame(r#"{"t":"restart","id":2}"#))
+        .unwrap();
+    let argv = take_agy_argv(&s);
+    assert_eq!(
+        argv[..2],
+        ["--resume", AGY_ID],
+        "the respawn must lead with the captured conversation: {argv:?}"
+    );
+    assert_eq!(argv[2..], overlay, "the respawn must be re-instrumented");
+
+    stop_daemon(&mut daemon);
+}
+
+/// Run `--agy-state-v1` without a TTY or daemon. Expect a stamped ID and exit 0 without
+/// output. For an empty ID, invalid PID, oversized input, or missing capture path, expect
+/// exit 1 and no write.
+#[test]
+fn agy_state_mode_runs_headless() {
+    let s = Scratch::new("agy_mode");
+    let cap = s.runtime().join("task-1-0.json");
+    let input = s.root.join("state");
+    let report = |pid: &str, state: &str, capture: Option<&Path>| {
+        std::fs::write(&input, state).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fleetcom"));
+        cmd.args(["--agy-state-v1", pid])
+            .stdin(std::fs::File::open(&input).unwrap());
+        match capture {
+            Some(path) => cmd.env("FLEETCOM_CAPTURE_FILE", path),
+            None => cmd.env_remove("FLEETCOM_CAPTURE_FILE"),
+        };
+        let out = cmd.output().unwrap();
+        assert!(out.stdout.is_empty(), "the mode prints nothing: {out:?}");
+        assert!(out.stderr.is_empty(), "the mode prints nothing: {out:?}");
+        out.status.code()
+    };
+
+    assert_eq!(report("4242", &agy_state(AGY_ID), None), Some(1));
+    assert!(!cap.exists(), "no capture path, no write");
+    assert_eq!(report("4242", &agy_state(""), Some(&cap)), Some(1));
+    assert!(!cap.exists(), "a refused state writes nothing");
+    assert_eq!(report("4242", &agy_state(AGY_ID), Some(&cap)), Some(0));
+    let accepted = format!("4242\n{AGY_ID}");
+    assert_eq!(std::fs::read_to_string(&cap).unwrap(), accepted);
+    let oversized = agy_state(AGY_ID) + &" ".repeat(2 * 1024 * 1024);
+    for (pid, state) in [
+        ("4242", agy_state("")),
+        ("0", agy_state(AGY_ID)),
+        ("4243", oversized),
+        ("4243", String::new()),
+    ] {
+        assert_eq!(report(pid, &state, Some(&cap)), Some(1), "{pid}");
+        assert_eq!(std::fs::read_to_string(&cap).unwrap(), accepted, "{pid}");
+    }
+    let names: Vec<String> = std::fs::read_dir(s.runtime())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(names, ["task-1-0.json"], "no temporary file may remain");
 }
 

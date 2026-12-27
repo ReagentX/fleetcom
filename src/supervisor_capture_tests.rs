@@ -3,8 +3,8 @@ use crate::{
     harness::fixtures::{CODEX_CHILD, CODEX_ROOT, CODEX_TITLE, ID as CAP_ID, OTHER as CAP_OTHER},
     protocol::{Lifecycle, Preview, PreviewSource},
     testutil::{
-        codex_session_meta, dead_pid, hook_json, install_codex_rollout, install_codex_root,
-        install_resident_shell, with_shell,
+        agy_state, codex_session_meta, dead_pid, hook_json, install_codex_rollout,
+        install_codex_root, install_resident_shell, with_shell,
     },
 };
 
@@ -729,6 +729,106 @@ fn spawn_omp_loads_the_capture_extension() {
     assert!(t.resume_id.is_none(), "omp cannot pin an id at launch");
 }
 
+/// For each agent with an injected asset, launch in a different directory from the
+/// supervisor. With a relative `FLEETCOM_RUNTIME_DIR`, expect absolute paths to both
+/// the asset and the capture file.
+#[test]
+fn a_relative_runtime_root_reaches_every_agent_as_absolute_paths() {
+    let dir = scratch("cap_relative_root");
+    let (bin, work, codex_home) = (dir.join("bin"), dir.join("work"), dir.join("codex-home"));
+    std::fs::create_dir_all(&work).unwrap();
+    // Climb from this process's directory to `/`, then descend to the runtime directory.
+    let ups = std::env::current_dir().unwrap().components().count() - 1;
+    let runtime = std::iter::repeat_n("..", ups)
+        .collect::<PathBuf>()
+        .join(dir.join("run").strip_prefix("/").unwrap());
+    assert!(runtime.is_relative(), "premise");
+
+    for (agent, asset) in [
+        ("claude", "claude-settings.json"),
+        ("codex", "codex-notify.sh"),
+        ("omp", "omp-capture.js"),
+        ("agy", "agy-settings.json"),
+    ] {
+        let out = dir.join(agent);
+        std::fs::create_dir_all(&out).unwrap();
+        install_stub(&bin, agent, &out);
+        let mut s = sup_ctx(agent_ctx_plus(
+            &bin,
+            &runtime,
+            dir.to_path_buf(),
+            &[("CODEX_HOME", &codex_home)],
+        ));
+        s.spawn_agent(agent, &work, None);
+        let argv = wait_argv(&mut s, &out.join("argv"));
+        let injected = argv
+            .iter()
+            .find(|arg| arg.contains(asset))
+            .unwrap_or_else(|| panic!("{agent}: no {asset} in {argv:?}"));
+        // Look for the Codex notifier path inside the TOML override.
+        let injected = Path::new(
+            injected
+                .trim_start_matches("notify=[\"")
+                .trim_end_matches("\"]"),
+        );
+        assert!(injected.is_absolute(), "{agent}: {}", injected.display());
+        assert!(injected.is_file(), "{agent}: {}", injected.display());
+        let capture = PathBuf::from(std::fs::read_to_string(out.join("capenv")).unwrap());
+        assert!(capture.is_absolute(), "{agent}: {}", capture.display());
+        assert_eq!(capture.parent(), injected.parent(), "{agent}");
+    }
+}
+
+/// Launch agy with `--no-server`, the settings file beside the capture file, and the
+/// environment for the title command. Expect no session ID because we cannot pin one at
+/// launch.
+#[test]
+fn spawn_agy_embeds_the_conversation_and_layers_the_title_command() {
+    let dir = scratch("cap_agy");
+    let (bin, runtime) = (dir.join("bin"), dir.join("run"));
+    install_stub(&bin, "agy", &dir);
+    let mut s = sup_ctx(agent_ctx(&bin, &runtime, dir.to_path_buf()));
+    s.spawn_agent("agy", &dir, None);
+    let events = s.drain();
+    assert!(acknowledged(&events));
+    assert_eq!(notices(events), Vec::<String>::new());
+
+    let argv = wait_argv(&mut s, &dir.join("argv"));
+    let t = &s.tasks[0];
+    let cap = t
+        .process
+        .as_ref()
+        .unwrap()
+        .capture_file
+        .clone()
+        .expect("capture file set");
+    let settings = cap.with_file_name("agy-settings.json");
+    assert_eq!(
+        argv,
+        ["--no-server", "--settings", settings.to_str().unwrap()],
+        "nothing else may be injected, and no ID is pinned"
+    );
+    let parsed = jzon::parse(&std::fs::read_to_string(&settings).unwrap())
+        .expect("the settings overlay must be valid JSON");
+    assert!(parsed["title"]["command"].as_str().is_some());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("capenv")).unwrap(),
+        cap.display().to_string(),
+        "the child env must name this run's capture file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("binenv")).unwrap(),
+        std::env::current_exe().unwrap().to_string_lossy(),
+        "the child env must name the supervisor's own executable"
+    );
+    assert_eq!(
+        t.command, "agy",
+        "instrumentation must never leak into the stored command"
+    );
+    assert!(t.harness.is_some());
+    assert!(t.resume_id.is_none(), "agy cannot pin an id at launch");
+}
+
 /// Treat printed hints as display content, even after exit and reader EOF. Use capture or
 /// launch IDs for named saves, recovery snapshots, and reruns; without either ID, save and
 /// rerun fresh.
@@ -1319,12 +1419,135 @@ fn refused_codex_capture_keeps_the_launch_target() {
     );
 }
 
+/// Call the `--agy-state-v1` validator directly. Supply the sole task's capture path and
+/// pass `pid` as the title command's `$PPID`. Return the ID we wrote, if any.
+fn report_state(s: &Supervisor, pid: u32, conversation: &str) -> Option<String> {
+    let cap = s.tasks[0]
+        .process
+        .as_ref()
+        .unwrap()
+        .capture_file
+        .clone()
+        .expect("capture file set");
+    crate::harness::record_state(
+        &pid.to_string(),
+        agy_state(conversation).as_bytes(),
+        &|key| (key == crate::harness::CAPTURE_ENV).then(|| cap.clone()),
+    )
+}
+
+/// PID of the sole task's leader.
+fn leader(s: &Supervisor) -> u32 {
+    s.tasks[0]
+        .process
+        .as_ref()
+        .unwrap()
+        .pid()
+        .expect("a spawned task has a pid")
+}
+
+/// Simulate a fresh launch, a first prompt, and a switch in Agent View. Save and reuse
+/// the assigned ID despite the empty ID during the switch. On rerun, switch conversations
+/// and save the new ID in place of the launch ID.
+#[test]
+fn agy_state_reports_drive_save_and_rerun() {
+    let dir = scratch("agy_states");
+    let (bin, runtime, config) = (dir.join("bin"), dir.join("run"), dir.join("config"));
+    install_stub(&bin, "agy", &dir);
+    let mut s = sup_ctx(agent_ctx_plus(
+        &bin,
+        &runtime,
+        dir.to_path_buf(),
+        &[("FLEETCOM_CONFIG_DIR", &config)],
+    ));
+    s.spawn_agent("agy", &dir, None);
+    let first = wait_argv(&mut s, &dir.join("argv"));
+    let id = s.tasks[0].id;
+
+    assert_eq!(report_state(&s, leader(&s), ""), None);
+    assert_eq!(
+        saved_resume(&mut s, &config, "unprompted"),
+        None,
+        "no conversation exists before the first prompt"
+    );
+    assert_eq!(
+        report_state(&s, leader(&s), CAP_ID).as_deref(),
+        Some(CAP_ID)
+    );
+    assert_eq!(
+        saved_resume(&mut s, &config, "prompted").as_deref(),
+        Some(CAP_ID)
+    );
+    assert_eq!(report_state(&s, leader(&s), ""), None);
+    assert_eq!(
+        saved_resume(&mut s, &config, "switching").as_deref(),
+        Some(CAP_ID),
+        "an empty report must leave the accepted ID in place"
+    );
+    assert!(s.tasks[0].has_conversation(), "a reported ID is resumable");
+
+    wait_exited(&mut s, id);
+    std::fs::remove_file(dir.join("argv")).unwrap();
+    s.apply(Command::Restart { id });
+    let argv = wait_argv(&mut s, &dir.join("argv"));
+    assert_eq!(argv[..2], ["--resume", CAP_ID]);
+    assert_eq!(argv[2..], first, "the same overlay follows the selection");
+    assert_eq!(s.tasks[0].run, 1);
+    assert_eq!(s.tasks[0].resume_id.as_deref(), Some(CAP_ID));
+
+    assert_eq!(
+        report_state(&s, leader(&s), CAP_OTHER).as_deref(),
+        Some(CAP_OTHER)
+    );
+    assert_eq!(
+        saved_resume(&mut s, &config, "switched").as_deref(),
+        Some(CAP_OTHER),
+        "a reported ID must outrank the launch target"
+    );
+}
+
+/// Resume a conversation in agy. Keep the launch ID after receiving a valid UUID from a
+/// foreign process, then accept that same UUID from the task leader.
+#[test]
+fn agy_state_from_a_foreign_process_keeps_the_launch_target() {
+    let dir = scratch("agy_foreign");
+    let (bin, runtime, config) = (dir.join("bin"), dir.join("run"), dir.join("config"));
+    install_script(&bin, "agy", "exit 0");
+    let mut s = sup_ctx(agent_ctx_plus(
+        &bin,
+        &runtime,
+        dir.to_path_buf(),
+        &[("FLEETCOM_CONFIG_DIR", &config)],
+    ));
+    load_recipe(
+        &mut s,
+        &config,
+        "target",
+        &dir,
+        vec![SessionEntry::managed("agy", Some(CAP_ID))],
+    );
+    assert_eq!(s.tasks.len(), 1, "{:?}", notices(s.drain()));
+
+    for (pid, expected) in [(dead_pid(), CAP_ID), (leader(&s), CAP_OTHER)] {
+        assert_eq!(
+            report_state(&s, pid, CAP_OTHER).as_deref(),
+            Some(CAP_OTHER),
+            "premise: the slot holds the other ID"
+        );
+        assert_eq!(
+            s.tasks[0].current_resume_id().as_deref(),
+            Some(expected),
+            "{pid}"
+        );
+    }
+}
+
 /// Home resolution order: the tool's own var, then the launch env's HOME
 /// joined with the tool's dot directory, then nothing.
 #[test]
 fn harness_home_prefers_the_tool_var_then_home() {
-    let [claude, codex, grok, omp] =
-        ["claude", "codex", "grok", "omp"].map(|p| crate::harness::registered(p).unwrap());
+    let [claude, codex, grok, omp, agy] =
+        ["claude", "codex", "grok", "omp", "agy"].map(|p| crate::harness::registered(p).unwrap());
     let env: Vec<(OsString, OsString)> = vec![
         ("HOME".into(), "/h".into()),
         ("CODEX_HOME".into(), "/x".into()),
@@ -1341,6 +1564,7 @@ fn harness_home_prefers_the_tool_var_then_home() {
     );
     assert_eq!(harness_home(&env, grok), None);
     assert_eq!(harness_home(&env, omp), None);
+    assert_eq!(harness_home(&env, agy), None);
     assert_eq!(harness_home(&[], codex), None);
 }
 
@@ -1888,28 +2112,36 @@ fn managed_rerun_resumes_the_captured_id_from_the_binary_path_finds_now() {
     assert_eq!(s.tasks[0].run, 1, "the finished task is preserved");
 }
 
-/// Without a known ID, start a fresh conversation on rerun. With no pin support in omp, use
-/// only the overlay on both runs.
+/// Without a known ID, start fresh on rerun. Since we cannot pin an ID in omp or agy,
+/// pass only the overlay on both launches.
 #[test]
 fn managed_rerun_without_an_id_starts_fresh() {
-    let dir = scratch("managed_rerun_fresh");
-    let (bin, runtime) = (dir.join("bin"), dir.join("run"));
-    install_stub(&bin, "omp", &dir);
-    let mut s = sup_ctx(agent_ctx(&bin, &runtime, dir.to_path_buf()));
-    s.spawn_agent("omp", &dir, None);
-    let first = wait_argv(&mut s, &dir.join("argv"));
-    let id = s.tasks[0].id;
-    assert_eq!(first[0], "-e");
-    assert_eq!(first.len(), 2);
-    assert!(s.tasks[0].resume_id.is_none(), "omp cannot pin an id");
-    wait_for_lifecycle(&mut s, id, |l| l == Lifecycle::Ok);
-    std::fs::remove_file(dir.join("argv")).unwrap();
+    for (agent, overlay) in [
+        ("omp", &["-e"][..]),
+        ("agy", &["--no-server", "--settings"][..]),
+    ] {
+        let dir = scratch(&format!("managed_rerun_fresh_{agent}"));
+        let (bin, runtime) = (dir.join("bin"), dir.join("run"));
+        install_stub(&bin, agent, &dir);
+        let mut s = sup_ctx(agent_ctx(&bin, &runtime, dir.to_path_buf()));
+        s.spawn_agent(agent, &dir, None);
+        let first = wait_argv(&mut s, &dir.join("argv"));
+        let id = s.tasks[0].id;
+        // Check the flags separately from the final asset path.
+        assert_eq!(first[..first.len() - 1], *overlay, "{agent}");
+        assert!(s.tasks[0].resume_id.is_none(), "{agent} cannot pin an id");
+        wait_for_lifecycle(&mut s, id, |l| l == Lifecycle::Ok);
+        std::fs::remove_file(dir.join("argv")).unwrap();
 
-    s.apply(Command::Restart { id });
-    let again = wait_argv(&mut s, &dir.join("argv"));
-    assert_eq!(again, first, "no id known: the rerun is a fresh launch");
-    assert!(s.tasks[0].harness.is_some());
-    assert_eq!(s.tasks[0].run, 1);
+        s.apply(Command::Restart { id });
+        let again = wait_argv(&mut s, &dir.join("argv"));
+        assert_eq!(
+            again, first,
+            "{agent}: no id known: the rerun is a fresh launch"
+        );
+        assert!(s.tasks[0].harness.is_some(), "{agent}");
+        assert_eq!(s.tasks[0].run, 1, "{agent}");
+    }
 }
 
 /// Save a managed entry with its current session ID, then reload it as managed: the

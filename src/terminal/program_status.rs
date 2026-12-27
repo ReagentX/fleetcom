@@ -1,6 +1,5 @@
-//! OSC 7501 program status: agent CLIs (claude, codex, grok, omp) report their
-//! own state as `ESC ] 7501 ; key=value:…` records, and ask whether the
-//! terminal reads them with the query `ESC ] 7501 ; ?`.
+//! OSC 7501 program status. Read `ESC ] 7501 ; key=value:…` records from claude, codex,
+//! grok, omp, and agy. Answer `ESC ] 7501 ; ?` to advertise support.
 //!
 //! vte 0.15's `osc_dispatch` handles a fixed set of OSC numbers and sends every
 //! other one to `_ => unhandled(params)`, so no `Handler` method ever sees 7501.
@@ -52,6 +51,9 @@ pub enum Kind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProgramStatus {
     pub state: State,
+    /// Conversation title from this record. Decode `title` like `msg`. On a switch to an
+    /// untitled conversation, return `None` instead of reusing the previous title.
+    pub title: Option<String>,
     /// The record's `msg`, decoded and passed through `sanitize_title`; `None`
     /// when absent, undecodable, or empty after sanitizing.
     pub msg: Option<String>,
@@ -210,11 +212,11 @@ fn parse(payload: &[u8], terminator: Terminator) -> Option<Sequence> {
     parse_record(payload).map(Sequence::Record)
 }
 
-/// Parse `:`-separated `key=value` fields in any order. `app` and `title` are
-/// parsed past; unknown keys and fields without `=` are ignored. Return `None`
-/// for a missing or unknown `state`, or a repeated known key.
+/// Parse `:`-separated `key=value` fields in any order. Ignore `app`, unknown keys, and
+/// fields without `=`. Return `None` for a missing or unknown `state` or a repeated known
+/// key.
 fn parse_record(payload: &[u8]) -> Option<Record> {
-    let (mut state, mut kind, mut id, mut msg) = (None, None, None, None);
+    let (mut state, mut kind, mut id, mut title, mut msg) = (None, None, None, None, None);
     for field in payload.split(|&b| b == b':') {
         let Some(eq) = field.iter().position(|&b| b == b'=') else {
             continue;
@@ -224,6 +226,7 @@ fn parse_record(payload: &[u8]) -> Option<Record> {
             b"state" => &mut state,
             b"kind" => &mut kind,
             b"id" => &mut id,
+            b"title" => &mut title,
             b"msg" => &mut msg,
             _ => continue,
         };
@@ -249,7 +252,8 @@ fn parse_record(payload: &[u8]) -> Option<Record> {
     Some(Record {
         change: Change::Set(ProgramStatus {
             state,
-            msg: msg.and_then(decode_msg),
+            title: title.and_then(decode_text),
+            msg: msg.and_then(decode_text),
         }),
         id: id.map(<[u8]>::to_vec),
     })
@@ -264,9 +268,9 @@ fn parse_kind(kind: &[u8]) -> Option<Kind> {
     }
 }
 
-/// Decode padded standard base64 holding UTF-8 text, then sanitize it for
-/// display. A failure drops only `msg`, never the record.
-fn decode_msg(raw: &[u8]) -> Option<String> {
+/// Decode `title` or `msg` from padded standard base64 to UTF-8, then sanitize the text
+/// for display. On failure, discard only that field and keep the record.
+fn decode_text(raw: &[u8]) -> Option<String> {
     let text = String::from_utf8(B64.decode(raw).ok()?).ok()?;
     // `sanitize_title` deletes controls before it collapses whitespace, so a
     // `\n` between two words would join them. A multi-line `msg` (a question
@@ -454,9 +458,19 @@ mod tests {
     }
 
     fn set(state: State, msg: Option<&str>, id: Option<&str>) -> Sequence {
+        set_titled(state, None, msg, id)
+    }
+
+    fn set_titled(
+        state: State,
+        title: Option<&str>,
+        msg: Option<&str>,
+        id: Option<&str>,
+    ) -> Sequence {
         Sequence::Record(Record {
             change: Change::Set(ProgramStatus {
                 state,
+                title: title.map(str::to_owned),
                 msg: msg.map(str::to_owned),
             }),
             id: id.map(|id| id.as_bytes().to_vec()),
@@ -648,7 +662,12 @@ mod tests {
                     "state=working:app=claude-code:id=a2609173522d49067:title={}",
                     b64("Run two sequential sleeps")
                 )),
-                set(State::Working, None, Some("a2609173522d49067")),
+                set_titled(
+                    State::Working,
+                    Some("Run two sequential sleeps"),
+                    None,
+                    Some("a2609173522d49067"),
+                ),
             ),
             (
                 bel("state=clear:id=a2609173522d49067"),
@@ -741,7 +760,12 @@ mod tests {
                     b64("Session zero"),
                     b64("Turn complete in 2.3s.")
                 )),
-                set(State::Done, Some("Turn complete in 2.3s."), Some("s0")),
+                set_titled(
+                    State::Done,
+                    Some("Session zero"),
+                    Some("Turn complete in 2.3s."),
+                    Some("s0"),
+                ),
             ),
             (st("?"), Sequence::Query(Terminator::St)),
         ];
@@ -755,20 +779,82 @@ mod tests {
         }
     }
 
+    /// For agy's id-less records, expect `title` in every state once we have a
+    /// conversation title. Expect `msg` alongside it only for `blocked`, `done`, and
+    /// `error`. Before the first title, expect neither field.
+    #[test]
+    fn agy_records_keep_title_and_msg_apart() {
+        let kite = b64("Write a kite story");
+        let cases: [(String, Sequence); 6] = [
+            (
+                "state=working:app=antigravity".to_string(),
+                set(State::Working, None, None),
+            ),
+            (
+                format!("state=working:app=antigravity:title={kite}"),
+                set_titled(State::Working, Some("Write a kite story"), None, None),
+            ),
+            (
+                format!("state=idle:app=antigravity:title={kite}"),
+                set_titled(State::Idle, Some("Write a kite story"), None, None),
+            ),
+            (
+                format!(
+                    "state=done:app=antigravity:title={}:msg={}",
+                    b64("Reply with word two"),
+                    b64("two")
+                ),
+                set_titled(State::Done, Some("Reply with word two"), Some("two"), None),
+            ),
+            (
+                format!(
+                    "state=blocked:app=antigravity:kind=permission:title={kite}:msg={}",
+                    b64("Approve Bash: echo hi > out.txt")
+                ),
+                set_titled(
+                    State::Blocked(Some(Kind::Permission)),
+                    Some("Write a kite story"),
+                    Some("Approve Bash: echo hi > out.txt"),
+                    None,
+                ),
+            ),
+            (
+                format!(
+                    "state=error:app=antigravity:title={kite}:msg={}",
+                    b64("quota exceeded")
+                ),
+                set_titled(
+                    State::Error,
+                    Some("Write a kite story"),
+                    Some("quota exceeded"),
+                    None,
+                ),
+            ),
+        ];
+        for (payload, expected) in cases {
+            assert_eq!(one(&bel(&payload)).as_ref(), Some(&expected), "{payload}");
+            assert_eq!(one(&st(&payload)), Some(expected), "{payload}");
+        }
+    }
+
     /// Field order does not matter.
     #[test]
     fn field_order_is_free() {
         let msg = b64("Pick a color");
-        let canonical = one(&st(&format!(
-            "state=blocked:app=omp:kind=question:id=x:msg={msg}"
-        )));
-        assert!(canonical.is_some());
+        let title = b64("Paint the shed");
+        let expected = set_titled(
+            State::Blocked(Some(Kind::Question)),
+            Some("Paint the shed"),
+            Some("Pick a color"),
+            Some("x"),
+        );
         for payload in [
-            format!("msg={msg}:id=x:kind=question:app=omp:state=blocked"),
-            format!("kind=question:state=blocked:msg={msg}:app=omp:id=x"),
-            format!("id=x:msg={msg}:state=blocked:kind=question:app=omp"),
+            format!("state=blocked:app=omp:kind=question:id=x:title={title}:msg={msg}"),
+            format!("msg={msg}:title={title}:id=x:kind=question:app=omp:state=blocked"),
+            format!("title={title}:kind=question:state=blocked:msg={msg}:app=omp:id=x"),
+            format!("id=x:msg={msg}:state=blocked:title={title}:kind=question:app=omp"),
         ] {
-            assert_eq!(one(&st(&payload)), canonical, "{payload}");
+            assert_eq!(one(&st(&payload)).as_ref(), Some(&expected), "{payload}");
         }
     }
 
@@ -792,6 +878,9 @@ mod tests {
         assert_eq!(one(&st("?x")), None);
         assert_eq!(one(&st("state=idle:state=working")), None);
         assert_eq!(one(&st("state=idle:msg=YQ==:msg=Yg==")), None);
+        assert_eq!(one(&st("state=idle:title=YQ==:title=Yg==")), None);
+        // Reject duplicate keys even with undecodable values.
+        assert_eq!(one(&st("state=idle:title=:title=")), None);
     }
 
     /// An unknown or missing `kind` on `blocked` is "blocked, kind unknown";
@@ -833,31 +922,55 @@ mod tests {
         assert_eq!(one(&bytes), Some(set(State::Done, None, None)));
     }
 
-    /// `msg` text goes through `sanitize_title`: controls and bidi overrides
-    /// stripped, whitespace collapsed.
+    /// Discard only `title` on invalid base64, invalid UTF-8, or empty text after
+    /// sanitizing. Keep the rest of the record, including `msg`.
     #[test]
-    fn msg_is_sanitized() {
-        let raw = "\u{202E}approve\x07 \x1b[31mrm\u{2066}  -rf\n";
+    fn bad_title_drops_only_title() {
+        let msg = b64("two");
+        let controls_only = b64("\x07\x1b\u{202E}\n");
+        for title in ["%%%", "YQ", "/w==", "", "ICAg", &controls_only] {
+            assert_eq!(
+                one(&st(&format!(
+                    "state=done:app=antigravity:title={title}:msg={msg}"
+                ))),
+                Some(set(State::Done, Some("two"), None)),
+                "title={title}"
+            );
+        }
+        // Non-UTF-8 bytes in the raw field.
+        let mut bytes = b"\x1b]7501;state=done:title=\xff\xfe:app=antigravity".to_vec();
+        bytes.extend(b"\x1b\\");
+        assert_eq!(one(&bytes), Some(set(State::Done, None, None)));
+    }
+
+    /// Sanitize both `msg` and `title` with `sanitize_title`. Strip controls and bidi
+    /// overrides and collapse whitespace.
+    #[test]
+    fn text_is_sanitized() {
+        let raw = b64("\u{202E}approve\x07 \x1b[31mrm\u{2066}  -rf\n");
+        let clean = Some("approve [31mrm -rf");
         assert_eq!(
-            one(&st(&format!("state=blocked:msg={}", b64(raw)))),
-            Some(set(State::Blocked(None), Some("approve [31mrm -rf"), None))
+            one(&st(&format!("state=blocked:msg={raw}"))),
+            Some(set(State::Blocked(None), clean, None))
+        );
+        assert_eq!(
+            one(&st(&format!("state=blocked:title={raw}"))),
+            Some(set_titled(State::Blocked(None), clean, None, None))
         );
     }
 
     /// A line break or tab between words reads as a space, not as nothing.
     #[test]
-    fn msg_line_breaks_separate_words() {
-        let raw = "Pick\na color:\r\nRed\tBlue";
+    fn text_line_breaks_separate_words() {
+        let raw = b64("Pick\na color:\r\nRed\tBlue");
+        let clean = Some("Pick a color: Red Blue");
         assert_eq!(
-            one(&st(&format!(
-                "state=blocked:kind=question:msg={}",
-                b64(raw)
-            ))),
-            Some(set(
-                State::Blocked(Some(Kind::Question)),
-                Some("Pick a color: Red Blue"),
-                None
-            ))
+            one(&st(&format!("state=blocked:kind=question:msg={raw}"))),
+            Some(set(State::Blocked(Some(Kind::Question)), clean, None))
+        );
+        assert_eq!(
+            one(&st(&format!("state=idle:title={raw}"))),
+            Some(set_titled(State::Idle, clean, None, None))
         );
     }
 
@@ -865,6 +978,30 @@ mod tests {
         match one(&st(payload)) {
             Some(Sequence::Record(record)) => record,
             other => panic!("{payload}: {other:?}"),
+        }
+    }
+
+    /// Never carry a title across id-less records. Clear the old title on a missing or
+    /// undecodable `title`, regardless of the new state.
+    #[test]
+    fn a_title_is_not_carried_to_the_next_record() {
+        let titled = format!("state=working:title={}", b64("Write a kite story"));
+        for next in [
+            "state=idle",
+            "state=working",
+            "state=done:msg=dHdv",
+            "state=blocked:kind=permission",
+            "state=error",
+            "state=working:title=%%%",
+        ] {
+            let mut slot = StatusSlot::default();
+            slot.apply(record(&titled), None);
+            assert_eq!(
+                slot.current(None).and_then(|s| s.title.as_deref()),
+                Some("Write a kite story")
+            );
+            slot.apply(record(next), None);
+            assert_eq!(slot.current(None).map(|s| &s.title), Some(&None), "{next}");
         }
     }
 

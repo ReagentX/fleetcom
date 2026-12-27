@@ -78,6 +78,7 @@ fn select_matches_first_word_basenames_only() {
         "/usr/local/bin/claude --resume abc",
         "codex resume 'not-checked-here'",
         "grok",
+        "agy",
     ] {
         assert!(select(cmd).is_some(), "{cmd:?} must select an adapter");
     }
@@ -94,7 +95,7 @@ fn select_routes_to_the_matching_adapter() {
     // adapters.
     assert_eq!(
         crate::harness::AGENTS.len(),
-        4,
+        5,
         "route the new adapter's screen here"
     );
     let claude = claude_screen(&["✻ Hashing… (6s · ↓ 87 tokens)"]);
@@ -136,6 +137,11 @@ fn select_routes_to_the_matching_adapter() {
             "List files in current directory".to_string(),
             RuleState::Working
         ))
+    );
+    let agy = agy_screen(&["⣷ Running command..."], &[">"], &[AGY_FOOTER]);
+    assert_eq!(
+        select("agy").unwrap().live_preview(&agy).unwrap().1,
+        "agy:spinner"
     );
 }
 
@@ -1553,6 +1559,311 @@ fn omp_title_separators_decode_state_and_label() {
     }
 }
 
+/// Idle agy footer at 120 columns, flush with the right edge.
+const AGY_FOOTER: &str = "? for shortcuts                                                                               auto · Gemini Helium · low";
+
+/// Place `draft` between two 120-column rules, with `above` and `below` outside the
+/// composer.
+fn agy_screen(above: &[&str], draft: &[&str], below: &[&str]) -> Vec<String> {
+    let rule = "─".repeat(120);
+    rs(&[above, &[&rule], draft, &[&rule], below].concat())
+}
+
+/// The expected result for an agy status row.
+fn agy_spinner(text: &str) -> Option<(String, &'static str)> {
+    Some((text.to_string(), "agy:spinner"))
+}
+
+/// The expected result for an agy composer without a status row.
+fn agy_idle() -> Option<(String, &'static str)> {
+    Some(("Antigravity CLI".to_string(), "agy:idle"))
+}
+
+/// Strip the spinner frame and any elapsed time after `...`. Keep the ellipsis even on
+/// truncated text, and keep counter-like words before it. Require nonblank text before
+/// `...` and reject any other suffix.
+#[test]
+fn agy_status_rows_lose_only_the_frame_and_counter() {
+    let status = |row: &str| AgySummary.live_preview(&agy_screen(&[row], &[">"], &[AGY_FOOTER]));
+    for (row, want) in [
+        ("⣷ Running command...", "Running command..."),
+        ("⣯ Running command... 1s", "Running command..."),
+        ("⣯ Running command... 59s", "Running command..."),
+        ("⣯ Running command... 75s", "Running command..."),
+        ("⣯ Running command... 1m 5s", "Running command..."),
+        ("⣯ Running command... 1h2m3s", "Running command..."),
+        ("⣽ Delegating...", "Delegating..."),
+        (
+            "⣻ Recalculating the total, overshooting the upper constraint ... 3s",
+            "Recalculating the total, overshooting the upper constraint ...",
+        ),
+        (
+            "⣻ Waiting... 4s left, then retrying...",
+            "Waiting... 4s left, then retrying...",
+        ),
+        ("⣻ Sleeping for 4s...", "Sleeping for 4s..."),
+        ("⣻ `cargo test` is next... 2s", "`cargo test` is next..."),
+    ] {
+        assert_eq!(status(row), agy_spinner(want), "{row:?}");
+    }
+    for row in [
+        "⣷ Running command",
+        "⣷ Running command 4s",
+        "⣷ Running command… 4s",
+        "⣷ Running command... 4 files",
+        "⣷ Running command... s",
+        "⣷ Running command...4s",
+        "⣷ ...",
+        "⣷ ... 4s",
+        "⣷",
+        "⣷Running command...",
+        "● Running command...",
+        "Running command...",
+        // Treat an indented spinner as reply text.
+        "  ⣷ Running command...",
+    ] {
+        assert_eq!(status(row), agy_idle(), "{row:?}");
+    }
+}
+
+/// Skip blank rows, tips, and any number of queued messages. Check only the first other
+/// row, even when indented.
+#[test]
+fn agy_status_scan_stops_at_the_first_foreign_row() {
+    let status = |below: &[&str]| {
+        let above = [&["⣷ Running command... 2s"], below].concat();
+        AgySummary.live_preview(&agy_screen(&above, &[">"], &[AGY_FOOTER]))
+    };
+    let queue = ["▸ and another"; 20];
+    for below in [
+        &[][..],
+        &[""],
+        &["└ Tip: Use /model to switch between available models."],
+        &[
+            "└ Tip: Use /model.",
+            "▸ one",
+            "▸ two (alt+m to send immediately)",
+        ],
+        &["", "▸ one", ""],
+        &queue,
+    ] {
+        assert_eq!(
+            status(below),
+            agy_spinner("Running command..."),
+            "{below:?}"
+        );
+    }
+    for foreign in [
+        "● Ran (sleep 3) (ctrl+o to expand)",
+        "○ Running (sleep 3) (ctrl+o to expand)",
+        "  Reply text while it streams.",
+        "└Tip",
+        "▸one",
+        "> quoted",
+        "Command",
+        "────────",
+    ] {
+        assert_eq!(status(&[foreign]), agy_idle(), "{foreign:?}");
+        assert_eq!(
+            status(&["└ Tip: Use /model.", foreign, "▸ one"]),
+            agy_idle(),
+            "{foreign:?} between chrome rows"
+        );
+    }
+}
+
+/// Match a draft at any terminal width. Reject indented, decorated, or unequal rules and
+/// anything other than a draft between them.
+#[test]
+fn agy_composer_is_a_draft_between_equal_rules() {
+    let spin = "⣷ Running command... 2s";
+    let between = |top: &str, draft: &[&str], bottom: &str| {
+        let rows = [&[spin, top], draft, &[bottom, "esc to cancel"]].concat();
+        AgySummary.live_preview(&rs(&rows))
+    };
+    let want = agy_spinner("Running command...");
+    for width in [1, 20, 38, 39, 40, 80, 200] {
+        let rule = "─".repeat(width);
+        assert_eq!(between(&rule, &[">"], &rule), want, "{width} columns");
+    }
+
+    let rule = "─".repeat(120);
+    let quoted_rule = format!("  {}", "─".repeat(118));
+    for draft in [
+        &["> x"][..],
+        &["> line one", "  line two", "", "  line four"],
+        &["> 1. Yes", "  2. No"],
+        &["> ⣷ Generating...", "  ⣷ Generating..."],
+        &["> a rule:", &quoted_rule],
+    ] {
+        assert_eq!(between(&rule, draft, &rule), want, "{draft:?}");
+    }
+    for draft in [
+        &[][..],
+        &[""],
+        &["", ">"],
+        &[" >"],
+        &[">x"],
+        &["❯"],
+        &["text"],
+        &["> x", "● Ran (ls)"],
+        &["> x", "> y"],
+    ] {
+        assert_eq!(between(&rule, draft, &rule), None, "{draft:?}");
+    }
+
+    let short = "─".repeat(60);
+    let indented = format!(" {}", "─".repeat(119));
+    let labeled = format!("{} x", "─".repeat(118));
+    for (top, bottom) in [
+        (&short, &rule),
+        (&rule, &short),
+        (&indented, &indented),
+        (&labeled, &labeled),
+    ] {
+        assert_eq!(between(top, &[">"], bottom), None, "{top:?} {bottom:?}");
+    }
+    assert_eq!(AgySummary.live_preview(&[]), None);
+    assert_eq!(AgySummary.live_preview(&rs(&[spin, &rule, ">"])), None);
+}
+
+/// Allow only the subagent panel and footer below the composer. Reject the composer even
+/// if we can still see it above an open dialog.
+#[test]
+fn agy_composer_refuses_foreign_rows_below() {
+    let below =
+        |rows: &[&str]| AgySummary.live_preview(&agy_screen(&["⣷ Delegating... 2s"], &[">"], rows));
+    let rule = "─".repeat(120);
+    let agent = "  ● Agent(self: Sleep Worker) · Gemini Helium  Sleep for 5 seconds · 2s";
+    for rows in [
+        // At 38 columns with a draft, expect a blank footer.
+        &[][..],
+        &["", ""],
+        &[AGY_FOOTER, "", ""],
+        &["~/example  main  42%"],
+        &[agent, &rule, AGY_FOOTER],
+        &[agent, agent, &rule, AGY_FOOTER, ""],
+        &[agent, &rule],
+    ] {
+        assert_eq!(below(rows), agy_spinner("Delegating..."), "{rows:?}");
+    }
+    let short = "─".repeat(60);
+    for rows in [
+        &["Switch Model", "", "  Search:", "", AGY_FOOTER][..],
+        &["Switch Model", &rule, AGY_FOOTER],
+        &[agent, AGY_FOOTER],
+        &[agent, &short, AGY_FOOTER],
+        &[agent, &rule, "Switch Model", "", AGY_FOOTER],
+        &["> a prompt"],
+    ] {
+        assert_eq!(below(rows), None, "{rows:?}");
+    }
+}
+
+/// Distinguish two prompt echoes from the composer. Without intervening tool rows, we see
+/// `> prompt` and an indented reply between two rules, just as we would for a multiline
+/// draft.
+#[test]
+fn agy_prompt_echoes_are_not_the_composer() {
+    let echo = "─".repeat(60);
+    let turns = [
+        "⣷ Generating...",
+        &echo,
+        "> Write a story about a kite",
+        "",
+        "  Maya carried it to the bluff.",
+        "",
+        &echo,
+        "> Now run ls",
+    ];
+    assert_eq!(AgySummary.live_preview(&rs(&turns)), None, "echoes alone");
+
+    let approval = [
+        "",
+        "● Ran (ls) (ctrl+o to expand)",
+        "",
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. No, cancel",
+        "",
+        "esc to cancel                             Gemini Helium · low",
+    ];
+    let blocked = rs(&[&turns[..], &approval].concat());
+    assert_eq!(AgySummary.live_preview(&blocked), None, "approval below");
+
+    // Prefer the composer to the echoes above it.
+    let live = agy_screen(&turns, &[">"], &[AGY_FOOTER]);
+    assert_eq!(AgySummary.live_preview(&live), agy_idle(), "composer below");
+}
+
+/// Read the model and effort from the right side of the last painted row, with and
+/// without a mode, a left hint and later segments.
+#[test]
+fn agy_label_reads_the_right_side_of_the_footer() {
+    let label = |row: &str| AgySummary.model_label(&rs(&["  reply", "", row, "", ""]));
+    let gap = " ".repeat(40);
+    for left in [
+        "",
+        "? for shortcuts",
+        "esc to cancel",
+        "  Press up to edit queued messages",
+    ] {
+        for right in [
+            "auto · Gemini Helium · low",
+            "Gemini Helium · low",
+            "Gemini Helium · low · ⚑ 1 needs you · alt+[ agents",
+            "auto · Gemini Helium · low · 1 subagent · /agents",
+            // Use the first effort word.
+            "plan · Gemini Helium · low · high",
+        ] {
+            let row = format!("{left}{gap}{right}");
+            let want = Some("Gemini Helium (low)".to_string());
+            assert_eq!(label(&row), want, "{row:?}");
+        }
+    }
+    for effort in ["none", "low", "medium", "high", "xhigh", "max"] {
+        assert_eq!(
+            label(&format!("esc to cancel  Gemini Neon · {effort}")),
+            Some(format!("Gemini Neon ({effort})"))
+        );
+    }
+
+    for row in [
+        // At narrow widths, expect only the left hint.
+        "? for shortcuts",
+        "esc to cancel",
+        // Truncated right sides.
+        "esc to cancel        auto · Gemini Helium",
+        "esc to cancel        auto · Gemini Helium · l",
+        "esc to cancel        auto · Gemini Helium · lo...",
+        // No model segment before the effort word.
+        "esc to cancel        low · Gemini Helium",
+        "esc to cancel         · low",
+        // Custom status lines.
+        "~/example · main · 42% context",
+        "~/example  main  low",
+        "Gemini Helium · low",
+        // An effort word within a longer segment.
+        "esc to cancel        Set the effort · low effort is enough",
+        // Effort words in prose, without a right side.
+        "  Pick one of none · low · medium",
+        "Pick one of none · low · medium",
+        // A left hint one space from the right side.
+        "  Press up to edit queued messages Gemini Helium · low",
+        "",
+    ] {
+        assert_eq!(label(row), None, "{row:?}");
+    }
+
+    // Read neither the header nor a footer above the last painted row.
+    assert_eq!(label("    ▀▀▀▀▀▀▀▀      Gemini Helium (Low)"), None);
+    assert_eq!(
+        AgySummary.model_label(&rs(&[AGY_FOOTER, "Goodbye"])),
+        None,
+        "stale footer"
+    );
+}
+
 // ------------------------------------------------------- corpus replay --
 
 /// Each offset is a cumulative PTY byte checkpoint, not a standalone repaint.
@@ -1799,6 +2110,69 @@ fn corpus_positive_states_resolve_exactly() {
             "Grok 4.7 (high) · Waiting for subagent…",
             "grok:spinner",
         ),
+        Case(
+            "preview_agy_working",
+            include_bytes!("../../tests/corpus/preview_agy_working.bin"),
+            &AgySummary,
+            // Skip the tip. Stop before the `○ Running (…)` tool row.
+            "Gemini Helium (low) · Running command...",
+            "agy:spinner",
+        ),
+        Case(
+            "preview_agy_working_thought",
+            include_bytes!("../../tests/corpus/preview_agy_working_thought.bin"),
+            &AgySummary,
+            // Keep the `...` on the truncated status and remove the counter.
+            "Gemini Helium (low) · Word count pacing tracks closely against the drafted narrative blocks. Initial pacing looks solid, but expanding...",
+            "agy:spinner",
+        ),
+        Case(
+            "preview_agy_working_subagent",
+            include_bytes!("../../tests/corpus/preview_agy_working_subagent.bin"),
+            &AgySummary,
+            // Exclude the subagent panel and its rule below the composer.
+            "Gemini Helium (low) · Generating...",
+            "agy:spinner",
+        ),
+        Case(
+            "preview_agy_working_queued",
+            include_bytes!("../../tests/corpus/preview_agy_working_queued.bin"),
+            &AgySummary,
+            // Read through two queued messages and the tip row.
+            "Gemini Helium (low) · Running command...",
+            "agy:spinner",
+        ),
+        Case(
+            "preview_agy_working_draft",
+            include_bytes!("../../tests/corpus/preview_agy_working_draft.bin"),
+            &AgySummary,
+            // Three draft rows between the composer rules.
+            "Gemini Helium (low) · Running command...",
+            "agy:spinner",
+        ),
+        Case(
+            "preview_agy_idle",
+            include_bytes!("../../tests/corpus/preview_agy_idle.bin"),
+            &AgySummary,
+            "Gemini Helium (low) · Antigravity CLI",
+            "agy:idle",
+        ),
+        Case(
+            "preview_agy_done",
+            include_bytes!("../../tests/corpus/preview_agy_done.bin"),
+            &AgySummary,
+            // Ignore both the reply and the `● Ran (…)` row.
+            "Gemini Helium (low) · Antigravity CLI",
+            "agy:idle",
+        ),
+        Case(
+            "preview_agy_subagent",
+            include_bytes!("../../tests/corpus/preview_agy_subagent.bin"),
+            &AgySummary,
+            // Expect no status row despite the active subagent.
+            "Gemini Helium (low) · Antigravity CLI",
+            "agy:idle",
+        ),
     ];
     // Exercise both title paths against screens without structural anchors:
     // retained OSC titles on the primary screen and live announces on the
@@ -1895,12 +2269,14 @@ fn rule_state_classifies_every_emitted_id() {
         ("claude:spinner", Working),
         ("codex:working", Working),
         ("grok:spinner", Working),
+        ("agy:spinner", Working),
         ("claude:approval-menu", AwaitsUser),
         ("claude:waiting", Other),
         ("codex:approval-menu", AwaitsUser),
         ("codex:ran", Other),
         ("codex:worked", Other),
         ("grok:worked", Other),
+        ("agy:idle", Other),
         ("osc7501:working", Working),
         ("osc7501:blocked", AwaitsUser),
         ("osc7501:done", Other),
@@ -2013,6 +2389,50 @@ fn corpus_omp_screens_fall_through_to_the_floor() {
     ] {
         let got = corpus(bytes, &OmpSummary, 120);
         assert_eq!(got, floor("╰─"), "{name}");
+    }
+}
+
+/// Replay at 38 columns. Match the 38-character rules and expect no model label because
+/// we see only the left side of the footer.
+#[test]
+fn corpus_agy_narrow_screen_anchors() {
+    let got = corpus(
+        include_bytes!("../../tests/corpus/preview_agy_working_w38.bin"),
+        &AgySummary,
+        38,
+    );
+    assert_eq!(got, anchor("Running command...", "agy:spinner"));
+}
+
+/// Use the floor on both dialog screens. On approval, we see a menu in place of the
+/// composer. With `/model` open, we still see the composer above the dialog. Read the
+/// model label from both footers.
+#[test]
+fn corpus_agy_dialogs_fall_through_to_the_floor() {
+    let approval_footer = format!(
+        "esc to cancel{}Gemini Helium · low · ⚑ 1 needs you · alt+[ agents",
+        " ".repeat(57)
+    );
+    for (name, bytes, text) in [
+        (
+            "preview_agy_approval",
+            &include_bytes!("../../tests/corpus/preview_agy_approval.bin")[..],
+            approval_footer.as_str(),
+        ),
+        (
+            "preview_agy_model_dialog",
+            &include_bytes!("../../tests/corpus/preview_agy_model_dialog.bin")[..],
+            "auto · Gemini Helium · low",
+        ),
+    ] {
+        assert_eq!(corpus(bytes, &AgySummary, 120), floor(text), "{name}");
+        let mut emu = crate::testutil::corpus_emulator();
+        emu.process(bytes);
+        assert_eq!(
+            AgySummary.model_label(&emu.live_rows()),
+            Some("Gemini Helium (low)".to_string()),
+            "{name}"
+        );
     }
 }
 

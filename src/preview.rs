@@ -81,20 +81,30 @@ pub trait SummaryAdapter: Sync {
 ///    adapter recognizes and normalizes it
 /// 5. primary screen: the live floor
 ///
-/// Classify tiers 1 and 2 as Anchor. Use reported status for activity;
-/// without a message, use the preview text resolved from tiers 2–5.
+/// Classify tiers 1 and 2 as Anchor. Use the reported state for activity. Without text
+/// from [`status_text`], show the current step on screen if we recognize a turn in
+/// progress. Otherwise, use the reported conversation title or, without a title,
+/// the text from tiers 2–5.
 fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
+    let rows = viewport(screen, adapter);
     let Some(status) = screen.program_status() else {
-        return screen_cascade(screen, adapter);
+        return screen_cascade(screen, adapter, &rows);
     };
+    let with_label = |text| labeled(adapter.and_then(|a| a.model_label(&rows)), text);
     let (own, rule) = status_text(status);
     let text = match own {
-        Some(text) => labeled(
-            adapter.and_then(|a| a.model_label(&screen.live_rows())),
-            text,
-        ),
-        // Keep the model label already included at the qualifying lower tier.
-        None => screen_cascade(screen, adapter).text,
+        Some(text) => with_label(text),
+        None => {
+            let lower = screen_cascade(screen, adapter, &rows);
+            // Check the source because we also set `working` for a spinner in a
+            // window title. Only prefer an actual status row to the reported title.
+            let turn_row = lower.source == PreviewSource::Anchor && lower.working;
+            match &status.title {
+                Some(title) if !turn_row => with_label(title.clone()),
+                // Reuse the text and model label from the lower tier.
+                _ => lower.text,
+            }
+        }
     };
     Preview {
         text,
@@ -106,11 +116,13 @@ fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> P
     }
 }
 
-/// Return the reported preview text and rule ID, or `None` for text when
-/// falling back to the screen. Always use screen text for `idle`, even with
-/// `msg`. Treat `done` as idle with optional message text: agents report it
-/// for different durations (until a keypress, until the next prompt, or only
-/// while unfocused), so do not assign it a separate activity state.
+/// Return the preview text and rule ID for the reported state. Return `None` for the text
+/// to select between the reported title and the screen in [`cascade`]. Always ignore
+/// `msg` for `idle`.
+///
+/// Treat `done` as idle with an optional message. We see `done` until a keypress, until
+/// the next prompt, or only while unfocused, depending on the agent. Don't assign it a
+/// separate activity state.
 fn status_text(status: &ProgramStatus) -> (Option<String>, &'static str) {
     let msg = status.msg.clone();
     match status.state {
@@ -144,22 +156,32 @@ fn labeled(label: Option<String>, text: String) -> String {
     }
 }
 
-/// Tiers 2–5 of [`cascade`]: the candidate from the screen alone.
-fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
-    if let Some(adapter) = adapter {
-        // The screen status and model label share one viewport snapshot.
-        let rows = screen.live_rows();
-        if let Some((text, rule)) = adapter.live_preview(&rows) {
-            return Preview {
-                text: labeled(adapter.model_label(&rows), text),
-                source: PreviewSource::Anchor,
-                rule: Some(rule),
-                frozen: false,
-                // Keep `working` false for an unclassified rule.
-                working: rule_reports_working(rule).unwrap_or(false),
-                awaits_user: rule_awaits_user(rule),
-            };
-        }
+/// Read the viewport once per resolution and share the rows across matchers. We visit
+/// every grid cell under the emulator lock on each read. Without an adapter, return an
+/// empty vector.
+fn viewport(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Vec<String> {
+    adapter.map(|_| screen.live_rows()).unwrap_or_default()
+}
+
+/// Resolve tiers 2–5 of [`cascade`] from the screen alone. Pass the rows from
+/// [`viewport`] for the same adapter.
+fn screen_cascade(
+    screen: &impl ScreenFacts,
+    adapter: Option<&dyn SummaryAdapter>,
+    rows: &[String],
+) -> Preview {
+    if let Some(adapter) = adapter
+        && let Some((text, rule)) = adapter.live_preview(rows)
+    {
+        return Preview {
+            text: labeled(adapter.model_label(rows), text),
+            source: PreviewSource::Anchor,
+            rule: Some(rule),
+            frozen: false,
+            // Keep `working` false for an unclassified rule.
+            working: rule_reports_working(rule).unwrap_or(false),
+            awaits_user: rule_awaits_user(rule),
+        };
     }
     if screen.alternate_screen() {
         return match screen.title() {
@@ -360,11 +382,11 @@ impl PreviewState {
             self.rendered.awaits_user = false;
             return;
         }
-        let mut fin = screen_cascade(screen, adapter);
+        let mut fin = screen_cascade(screen, adapter, &viewport(screen, adapter));
         if !screen.alternate_screen() && fin.source == PreviewSource::Title {
             // A working or waiting title may still be retained after child exit. Freeze
             // the visible floor instead.
-            fin = screen_cascade(screen, None);
+            fin = screen_cascade(screen, None, &[]);
         }
         fin.frozen = true;
         // The child has exited, so clear `working` and `awaits_user`.
@@ -378,10 +400,13 @@ impl PreviewState {
 mod tests {
     use std::cell::Cell;
 
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+
     use super::*;
     use crate::{
         emulator::Emulator,
-        harness::summary::{CodexSummary, OmpSummary},
+        harness::summary::{AgySummary, ClaudeSummary, CodexSummary, GrokSummary, OmpSummary},
+        testutil::corpus_emulator,
     };
 
     /// Synthetic screen facts with a floor-read counter for the
@@ -400,6 +425,7 @@ mod tests {
         /// OSC 7501 status, mirroring `Emulator::program_status`.
         program_status: Option<ProgramStatus>,
         floor_calls: Cell<usize>,
+        row_calls: Cell<usize>,
     }
 
     impl FakeScreen {
@@ -413,6 +439,7 @@ mod tests {
                 alt_leave_floor: None,
                 program_status: None,
                 floor_calls: Cell::new(0),
+                row_calls: Cell::new(0),
             }
         }
 
@@ -463,8 +490,13 @@ mod tests {
         }
 
         fn set_status(&mut self, state: State, msg: Option<&str>) {
+            self.set_titled_status(state, None, msg);
+        }
+
+        fn set_titled_status(&mut self, state: State, title: Option<&str>, msg: Option<&str>) {
             self.program_status = Some(ProgramStatus {
                 state,
+                title: title.map(str::to_string),
                 msg: msg.map(str::to_string),
             });
             self.advance();
@@ -499,6 +531,7 @@ mod tests {
         }
 
         fn live_rows(&self) -> Vec<String> {
+            self.row_calls.set(self.row_calls.get() + 1);
             vec![self.floor.clone()]
         }
 
@@ -756,6 +789,394 @@ mod tests {
         assert_eq!(text(State::Error, None), "model-x · error");
         assert_eq!(text(State::Done, None), "model-x · Working");
         assert_eq!(text(State::Idle, Some("ignored")), "model-x · Working");
+    }
+
+    /// Test every combination of state, title, and `msg` without an adapter, with a
+    /// working row, and with a finished turn. Expect the title only for `working`,
+    /// `done`, or `idle` without a usable message or working row. Check every other
+    /// preview field for changes.
+    #[test]
+    fn a_reported_title_fills_in_for_missing_text() {
+        use Kind::{Auth, Permission, Question};
+        let row = |text, rule| StubAdapter {
+            live: Some((text, rule)),
+            label: Some("model-x"),
+            title_working: false,
+        };
+        let spinner = row("Hashing…", "claude:spinner");
+        let ran = row("Ran ls", "codex:ran");
+        let adapters: [Option<&dyn SummaryAdapter>; 3] = [None, Some(&spinner), Some(&ran)];
+
+        // Expected text per adapter, in the order above.
+        let own = |text: &str| {
+            let labeled = format!("model-x · {text}");
+            [text.to_string(), labeled.clone(), labeled]
+        };
+        let screen = ["last row", "model-x · Hashing…", "model-x · Ran ls"].map(String::from);
+        let titled = ["Kite story", "model-x · Hashing…", "model-x · Kite story"].map(String::from);
+        let msg = own("note");
+        let blocked = |kind, text: &str| {
+            let text = own(text);
+            (
+                State::Blocked(kind),
+                "osc7501:blocked",
+                [text.clone(), text, msg.clone(), msg.clone()],
+            )
+        };
+        // Expected text with neither field, title, `msg`, and both.
+        let cases = [
+            (
+                State::Working,
+                "osc7501:working",
+                [screen.clone(), titled.clone(), msg.clone(), msg.clone()],
+            ),
+            (
+                State::Done,
+                "osc7501:done",
+                [screen.clone(), titled.clone(), msg.clone(), msg.clone()],
+            ),
+            (
+                State::Idle,
+                "osc7501:idle",
+                [
+                    screen.clone(),
+                    titled.clone(),
+                    screen.clone(),
+                    titled.clone(),
+                ],
+            ),
+            blocked(Some(Permission), AWAITING_APPROVAL),
+            blocked(Some(Question), "awaiting answer"),
+            blocked(Some(Auth), "awaiting sign-in"),
+            blocked(None, "awaiting input"),
+            (
+                State::Error,
+                "osc7501:error",
+                [
+                    own("error"),
+                    own("error"),
+                    own("error: note"),
+                    own("error: note"),
+                ],
+            ),
+        ];
+        let fields = [
+            (None, None),
+            (Some("Kite story"), None),
+            (None, Some("note")),
+            (Some("Kite story"), Some("note")),
+        ];
+        for (state, rule, expected) in cases {
+            for ((title, msg), texts) in fields.into_iter().zip(expected) {
+                for (i, (adapter, text)) in adapters.into_iter().zip(texts).enumerate() {
+                    let mut s = FakeScreen::primary("last row");
+                    s.set_titled_status(state, title, msg);
+                    assert_eq!(
+                        PreviewState::new().resolve(Instant::now(), &s, adapter),
+                        &Preview {
+                            text,
+                            source: PreviewSource::Anchor,
+                            rule: Some(rule),
+                            frozen: false,
+                            working: state == State::Working,
+                            awaits_user: matches!(state, State::Blocked(_)),
+                        },
+                        "{state:?} title={title:?} msg={msg:?} adapter {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// With an adapter, expect one viewport read per changed revision, none on a repeated
+    /// revision, and one at finalization. Without an adapter, expect no reads.
+    #[test]
+    fn the_viewport_is_read_once_per_revision() {
+        let row = |live| StubAdapter {
+            live,
+            label: Some("model-x"),
+            title_working: false,
+        };
+        let adapters = [
+            row(None),
+            row(Some(("Hashing…", "claude:spinner"))),
+            row(Some(("Ran ls", "codex:ran"))),
+        ];
+        let statuses = [
+            None,
+            Some((State::Working, None, None)),
+            Some((State::Working, Some("Kite story"), None)),
+            Some((State::Idle, Some("Kite story"), None)),
+            Some((State::Done, Some("Kite story"), Some("note"))),
+            Some((State::Blocked(None), None, None)),
+            Some((State::Error, None, Some("note"))),
+        ];
+        for status in statuses {
+            let screen = || {
+                let mut s = FakeScreen::primary("last row");
+                if let Some((state, title, msg)) = status {
+                    s.set_titled_status(state, title, msg);
+                }
+                s
+            };
+            for (i, adapter) in adapters.iter().enumerate() {
+                let (mut s, mut st) = (screen(), PreviewState::new());
+                st.resolve(Instant::now(), &s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 1, "{status:?} adapter {i}");
+                st.resolve(Instant::now(), &s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 1, "{status:?} adapter {i}: unchanged");
+                s.advance();
+                st.resolve(Instant::now(), &s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 2, "{status:?} adapter {i}: changed");
+                st.finalize(&s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 3, "{status:?} adapter {i}: finalized");
+            }
+            let s = screen();
+            PreviewState::new().resolve(Instant::now(), &s, None);
+            assert_eq!(s.row_calls.get(), 0, "{status:?} without an adapter");
+        }
+    }
+
+    /// Prefer the reported title to everything except a working row. Keep the reported
+    /// title even for a window title with a spinner.
+    #[test]
+    fn a_reported_title_outranks_the_lower_tiers() {
+        let text = |s: &mut FakeScreen, a: Option<&dyn SummaryAdapter>| {
+            s.set_titled_status(State::Working, Some("Kite story"), None);
+            PreviewState::new()
+                .resolve(Instant::now(), s, a)
+                .text
+                .clone()
+        };
+        let spinning = StubAdapter::titling(true);
+
+        let mut alt = FakeScreen::alt_titled("shell", "app");
+        assert_eq!(text(&mut alt, None), "Kite story", "window title");
+        assert_eq!(
+            text(&mut alt, Some(&spinning)),
+            "Kite story",
+            "working window title"
+        );
+
+        let mut marker = FakeScreen::primary("shell");
+        marker.enter_alt();
+        assert_eq!(text(&mut marker, None), "Kite story", "marker");
+
+        let mut retained = FakeScreen::primary("shell");
+        retained.set_primary_title("app");
+        assert_eq!(
+            text(&mut retained, Some(&spinning)),
+            "Kite story",
+            "retained primary title"
+        );
+
+        // Never infer a turn in progress from a stale menu or an unclassified rule.
+        for rule in ["claude:approval-menu", "stub:working"] {
+            let adapter = StubAdapter {
+                live: Some(("row", rule)),
+                label: None,
+                title_working: false,
+            };
+            let mut s = FakeScreen::primary("shell");
+            assert_eq!(text(&mut s, Some(&adapter)), "Kite story", "{rule}");
+        }
+
+        // Prefix the label even without a matching row.
+        let label_only = StubAdapter {
+            live: None,
+            label: Some("model-x"),
+            title_working: false,
+        };
+        let mut s = FakeScreen::primary("shell");
+        assert_eq!(text(&mut s, Some(&label_only)), "model-x · Kite story");
+    }
+
+    /// Replay a hand-written sequence of agy records. When the user opens an untitled
+    /// conversation, use screen text immediately.
+    #[test]
+    fn a_reported_title_ends_with_its_conversation() {
+        let t0 = Instant::now();
+        let mut st = PreviewState::new();
+        let mut emu = Emulator::new(24, 80, 100);
+        emu.process(b"last row\r\n");
+        let title = B64.encode("Write a kite story");
+        let msg = B64.encode("two");
+        for (fields, text, rule) in [
+            ("state=working".to_string(), "last row", "osc7501:working"),
+            (
+                format!("state=working:title={title}"),
+                "Write a kite story",
+                "osc7501:working",
+            ),
+            (
+                format!("state=done:title={title}:msg={msg}"),
+                "two",
+                "osc7501:done",
+            ),
+            (
+                format!("state=idle:title={title}"),
+                "Write a kite story",
+                "osc7501:idle",
+            ),
+            ("state=idle".to_string(), "last row", "osc7501:idle"),
+        ] {
+            emu.process(format!("\x1b]7501;{fields}:app=antigravity\x07").as_bytes());
+            let p = st.resolve(t0, &emu, None);
+            assert_eq!(
+                (p.text.as_str(), p.source, p.rule),
+                (text, PreviewSource::Anchor, Some(rule)),
+                "{fields}"
+            );
+        }
+    }
+
+    /// After receiving an id-less record, ignore titles on id-scoped records, even
+    /// without a title on the id-less record.
+    #[test]
+    fn a_child_title_never_reaches_the_preview() {
+        let title = B64.encode("Write a kite story");
+        let child = B64.encode("Run two sequential sleeps");
+        for (main, text) in [
+            ("state=working:app=claude-code".to_string(), "last row"),
+            (
+                format!("state=working:app=antigravity:title={title}"),
+                "Write a kite story",
+            ),
+        ] {
+            let mut st = PreviewState::new();
+            let mut emu = Emulator::new(24, 80, 100);
+            emu.process(b"last row\r\n");
+            emu.process(format!("\x1b]7501;{main}\x07").as_bytes());
+            let before = st.resolve(Instant::now(), &emu, None).clone();
+            assert_eq!(before.text, text, "premise: {main}");
+            for state in ["working", "idle", "done", "blocked", "error", "clear"] {
+                emu.process(format!("\x1b]7501;state={state}:id=a26:title={child}\x07").as_bytes());
+                assert_eq!(
+                    st.resolve(Instant::now(), &emu, None),
+                    &before,
+                    "{main}, then child {state}"
+                );
+            }
+        }
+    }
+
+    /// For Claude, Codex, Grok, and omp, we see no title on id-less records. For
+    /// `working`, `done`, and `idle` without `msg`, expect the same text as before the
+    /// report.
+    #[test]
+    fn untitled_agents_keep_the_screen_text() {
+        let agents: [(&str, &dyn SummaryAdapter, [&[u8]; 2]); 4] = [
+            (
+                "claude-code",
+                &ClaudeSummary,
+                [
+                    include_bytes!("../tests/corpus/preview_claude_working.bin"),
+                    include_bytes!("../tests/corpus/preview_claude_waiting.bin"),
+                ],
+            ),
+            (
+                "codex",
+                &CodexSummary,
+                [
+                    include_bytes!("../tests/corpus/preview_codex_working.bin"),
+                    include_bytes!("../tests/corpus/preview_codex_ran.bin"),
+                ],
+            ),
+            (
+                "grok",
+                &GrokSummary,
+                [
+                    include_bytes!("../tests/corpus/preview_grok_working.bin"),
+                    include_bytes!("../tests/corpus/preview_grok_idle_titled.bin"),
+                ],
+            ),
+            (
+                "omp",
+                &OmpSummary,
+                [
+                    include_bytes!("../tests/corpus/preview_omp_working_titled.bin"),
+                    include_bytes!("../tests/corpus/preview_omp_idle_titled.bin"),
+                ],
+            ),
+        ];
+        for (app, adapter, fixtures) in agents {
+            for (i, fixture) in fixtures.into_iter().enumerate() {
+                let mut emu = corpus_emulator();
+                emu.process(fixture);
+                let screen = PreviewState::new()
+                    .resolve(Instant::now(), &emu, Some(adapter))
+                    .clone();
+                assert!(
+                    !screen.text.is_empty() && screen.text != MARKER,
+                    "premise: {app} {i}: {screen:?}"
+                );
+                for (state, rule) in [
+                    ("working", "osc7501:working"),
+                    ("done", "osc7501:done"),
+                    ("idle", "osc7501:idle"),
+                ] {
+                    emu.process(format!("\x1b]7501;state={state}:app={app}\x07").as_bytes());
+                    assert_eq!(
+                        PreviewState::new().resolve(Instant::now(), &emu, Some(adapter)),
+                        &Preview {
+                            text: screen.text.clone(),
+                            source: PreviewSource::Anchor,
+                            rule: Some(rule),
+                            frozen: false,
+                            working: state == "working",
+                            awaits_user: false,
+                        },
+                        "{app} {i} {state}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Combine agy screens with OSC 7501 records. Prefer the status row, then the title,
+    /// then the program name. While streaming a reply, expect the title and `working`
+    /// even without a status row.
+    #[test]
+    fn agy_screens_combine_with_its_records() {
+        let working = &include_bytes!("../tests/corpus/preview_agy_working.bin")[..];
+        let idle = &include_bytes!("../tests/corpus/preview_agy_idle.bin")[..];
+        let done = &include_bytes!("../tests/corpus/preview_agy_done.bin")[..];
+        // Reply text directly above the composer, as in a streaming turn.
+        let reply = &include_bytes!("../tests/corpus/preview_agy_subagent.bin")[..];
+        let approval = &include_bytes!("../tests/corpus/preview_agy_approval.bin")[..];
+        let dialog = &include_bytes!("../tests/corpus/preview_agy_model_dialog.bin")[..];
+
+        let title = format!(":title={}", B64.encode("Kite story"));
+        let both = format!("{title}:msg={}", B64.encode("Run echo?"));
+        for (name, screen, state, fields, text) in [
+            ("working", working, "working", "", "Running command..."),
+            ("working", working, "working", &title, "Running command..."),
+            ("idle", idle, "idle", "", "Antigravity CLI"),
+            ("idle", idle, "idle", &title, "Kite story"),
+            ("done", done, "done", &title, "Kite story"),
+            ("done", done, "done", &both, "Run echo?"),
+            ("reply", reply, "working", "", "Antigravity CLI"),
+            ("reply", reply, "working", &title, "Kite story"),
+            ("approval", approval, "blocked", &both, "Run echo?"),
+            ("dialog", dialog, "idle", &title, "Kite story"),
+        ] {
+            let mut emu = corpus_emulator();
+            emu.process(screen);
+            emu.process(format!("\x1b]7501;state={state}{fields}:app=antigravity\x07").as_bytes());
+            let p = PreviewState::new()
+                .resolve(Instant::now(), &emu, Some(&AgySummary))
+                .clone();
+            assert_eq!(
+                (p.text, p.source, p.working, p.awaits_user),
+                (
+                    format!("Gemini Helium (low) · {text}"),
+                    PreviewSource::Anchor,
+                    state == "working",
+                    state == "blocked"
+                ),
+                "{name} {state} {fields:?}"
+            );
+        }
     }
 
     /// Recompute the candidate after a status change on an otherwise static
