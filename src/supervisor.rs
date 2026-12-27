@@ -1008,7 +1008,8 @@ impl Supervisor {
     }
 
     /// Resolve and install capture assets for the current launch context.
-    /// `FLEETCOM_RUNTIME_DIR` is used verbatim; otherwise the platform root is
+    /// `FLEETCOM_RUNTIME_DIR` is used as the root, resolved against this process's
+    /// working directory when relative; otherwise the platform root is
     /// partitioned by session directory. Assets are cached by canonical root,
     /// and installation failure disables instrumentation for the spawn.
     fn ensure_capture_assets(&mut self) -> Option<&assets::CaptureAssets> {
@@ -1021,6 +1022,9 @@ impl Supervisor {
                 base.join(fnv1a_hex(key.as_encoded_bytes()))
             })
         })?;
+        // Agents open these paths from the task's directory, so a relative one would be
+        // looked up there: claude and agy exit when the settings file is missing.
+        let root = std::path::absolute(root).ok()?;
         if let Ok(key) = std::fs::canonicalize(&root)
             && self.capture.contains_key(&key)
         {

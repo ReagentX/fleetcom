@@ -35,7 +35,7 @@ In those probes, no environment additions from an intermediate shell were lost.
 
 ## Capture state and isolation
 
-The agent, not the supervisor, loads hooks, notifiers, extension modules, and title commands, so they need stable paths. `fleetcom` installs these assets once per runtime root. An explicit `FLEETCOM_RUNTIME_DIR` is used as the root; otherwise, the platform runtime or cache directory is used, partitioned by session directory.
+The agent, not the supervisor, loads hooks, notifiers, extension modules, and title commands, so they need stable paths. `fleetcom` installs these assets once per runtime root. An explicit `FLEETCOM_RUNTIME_DIR` is used as the root, resolved against the daemon's working directory when relative; otherwise, the platform runtime or cache directory is used, partitioned by session directory.
 
 For each supervisor installation, `fleetcom` creates a private mode-`0700` `<root>/<pid>-<nonce>` namespace with:
 

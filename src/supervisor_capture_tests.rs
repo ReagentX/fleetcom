@@ -729,6 +729,55 @@ fn spawn_omp_loads_the_capture_extension() {
     assert!(t.resume_id.is_none(), "omp cannot pin an id at launch");
 }
 
+/// Resolve a relative `FLEETCOM_RUNTIME_DIR` before passing paths under it to an agent:
+/// the task can run in another directory. Cover every agent with an injected asset.
+#[test]
+fn a_relative_runtime_root_reaches_every_agent_as_absolute_paths() {
+    let dir = scratch("cap_relative_root");
+    let (bin, work, codex_home) = (dir.join("bin"), dir.join("work"), dir.join("codex-home"));
+    std::fs::create_dir_all(&work).unwrap();
+    // Climb from this process's directory to `/`, then descend to the runtime directory.
+    let ups = std::env::current_dir().unwrap().components().count() - 1;
+    let runtime = std::iter::repeat_n("..", ups)
+        .collect::<PathBuf>()
+        .join(dir.join("run").strip_prefix("/").unwrap());
+    assert!(runtime.is_relative(), "premise");
+
+    for (agent, asset) in [
+        ("claude", "claude-settings.json"),
+        ("codex", "codex-notify.sh"),
+        ("omp", "omp-capture.js"),
+        ("agy", "agy-settings.json"),
+    ] {
+        let out = dir.join(agent);
+        std::fs::create_dir_all(&out).unwrap();
+        install_stub(&bin, agent, &out);
+        let mut s = sup_ctx(agent_ctx_plus(
+            &bin,
+            &runtime,
+            dir.to_path_buf(),
+            &[("CODEX_HOME", &codex_home)],
+        ));
+        s.spawn_agent(agent, &work, None);
+        let argv = wait_argv(&mut s, &out.join("argv"));
+        let injected = argv
+            .iter()
+            .find(|arg| arg.contains(asset))
+            .unwrap_or_else(|| panic!("{agent}: no {asset} in {argv:?}"));
+        // codex receives its path inside a TOML override.
+        let injected = Path::new(
+            injected
+                .trim_start_matches("notify=[\"")
+                .trim_end_matches("\"]"),
+        );
+        assert!(injected.is_absolute(), "{agent}: {}", injected.display());
+        assert!(injected.is_file(), "{agent}: {}", injected.display());
+        let capture = PathBuf::from(std::fs::read_to_string(out.join("capenv")).unwrap());
+        assert!(capture.is_absolute(), "{agent}: {}", capture.display());
+        assert_eq!(capture.parent(), injected.parent(), "{agent}");
+    }
+}
+
 /// An `agy` spawn receives the embedded flag, then the settings overlay beside its capture
 /// file, and the environment for the title command. agy cannot pin an ID at launch, so the
 /// task carries no session ID.
