@@ -87,20 +87,16 @@ pub trait SummaryAdapter: Sync {
 /// for a turn in progress to the title: the current step is more specific than
 /// the name of the whole conversation.
 fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
+    let rows = viewport(screen, adapter);
     let Some(status) = screen.program_status() else {
-        return screen_cascade(screen, adapter);
+        return screen_cascade(screen, adapter, &rows);
     };
-    let with_label = |text| {
-        labeled(
-            adapter.and_then(|a| a.model_label(&screen.live_rows())),
-            text,
-        )
-    };
+    let with_label = |text| labeled(adapter.and_then(|a| a.model_label(&rows)), text);
     let (own, rule) = status_text(status);
     let text = match own {
         Some(text) => with_label(text),
         None => {
-            let lower = screen_cascade(screen, adapter);
+            let lower = screen_cascade(screen, adapter, &rows);
             // Check the source too: `working` is also set for a window title
             // with a spinner frame, and that is no adapter row.
             let turn_row = lower.source == PreviewSource::Anchor && lower.working;
@@ -160,22 +156,32 @@ fn labeled(label: Option<String>, text: String) -> String {
     }
 }
 
-/// Tiers 2–5 of [`cascade`]: the candidate from the screen alone.
-fn screen_cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
-    if let Some(adapter) = adapter {
-        // The screen status and model label share one viewport snapshot.
-        let rows = screen.live_rows();
-        if let Some((text, rule)) = adapter.live_preview(&rows) {
-            return Preview {
-                text: labeled(adapter.model_label(&rows), text),
-                source: PreviewSource::Anchor,
-                rule: Some(rule),
-                frozen: false,
-                // Keep `working` false for an unclassified rule.
-                working: rule_reports_working(rule).unwrap_or(false),
-                awaits_user: rule_awaits_user(rule),
-            };
-        }
+/// The viewport rows for `adapter`, or none without one. Read them once per resolution
+/// and share them between its matchers: each read walks every grid cell under the
+/// emulator lock.
+fn viewport(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Vec<String> {
+    adapter.map(|_| screen.live_rows()).unwrap_or_default()
+}
+
+/// Tiers 2–5 of [`cascade`]: the candidate from the screen alone. `rows` is the
+/// [`viewport`] for `adapter`.
+fn screen_cascade(
+    screen: &impl ScreenFacts,
+    adapter: Option<&dyn SummaryAdapter>,
+    rows: &[String],
+) -> Preview {
+    if let Some(adapter) = adapter
+        && let Some((text, rule)) = adapter.live_preview(rows)
+    {
+        return Preview {
+            text: labeled(adapter.model_label(rows), text),
+            source: PreviewSource::Anchor,
+            rule: Some(rule),
+            frozen: false,
+            // Keep `working` false for an unclassified rule.
+            working: rule_reports_working(rule).unwrap_or(false),
+            awaits_user: rule_awaits_user(rule),
+        };
     }
     if screen.alternate_screen() {
         return match screen.title() {
@@ -376,11 +382,11 @@ impl PreviewState {
             self.rendered.awaits_user = false;
             return;
         }
-        let mut fin = screen_cascade(screen, adapter);
+        let mut fin = screen_cascade(screen, adapter, &viewport(screen, adapter));
         if !screen.alternate_screen() && fin.source == PreviewSource::Title {
             // A working or waiting title may still be retained after child exit. Freeze
             // the visible floor instead.
-            fin = screen_cascade(screen, None);
+            fin = screen_cascade(screen, None, &[]);
         }
         fin.frozen = true;
         // The child has exited, so clear `working` and `awaits_user`.
@@ -419,6 +425,7 @@ mod tests {
         /// OSC 7501 status, mirroring `Emulator::program_status`.
         program_status: Option<ProgramStatus>,
         floor_calls: Cell<usize>,
+        row_calls: Cell<usize>,
     }
 
     impl FakeScreen {
@@ -432,6 +439,7 @@ mod tests {
                 alt_leave_floor: None,
                 program_status: None,
                 floor_calls: Cell::new(0),
+                row_calls: Cell::new(0),
             }
         }
 
@@ -523,6 +531,7 @@ mod tests {
         }
 
         fn live_rows(&self) -> Vec<String> {
+            self.row_calls.set(self.row_calls.get() + 1);
             vec![self.floor.clone()]
         }
 
@@ -876,6 +885,56 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Read the viewport once per changed revision with an adapter, whichever tier supplies
+    /// the text, and never without one. Expect no read while the revision is unchanged, and
+    /// one at finalization.
+    #[test]
+    fn the_viewport_is_read_once_per_revision() {
+        let row = |live| StubAdapter {
+            live,
+            label: Some("model-x"),
+            title_working: false,
+        };
+        let adapters = [
+            row(None),
+            row(Some(("Hashing…", "claude:spinner"))),
+            row(Some(("Ran ls", "codex:ran"))),
+        ];
+        let statuses = [
+            None,
+            Some((State::Working, None, None)),
+            Some((State::Working, Some("Kite story"), None)),
+            Some((State::Idle, Some("Kite story"), None)),
+            Some((State::Done, Some("Kite story"), Some("note"))),
+            Some((State::Blocked(None), None, None)),
+            Some((State::Error, None, Some("note"))),
+        ];
+        for status in statuses {
+            let screen = || {
+                let mut s = FakeScreen::primary("last row");
+                if let Some((state, title, msg)) = status {
+                    s.set_titled_status(state, title, msg);
+                }
+                s
+            };
+            for (i, adapter) in adapters.iter().enumerate() {
+                let (mut s, mut st) = (screen(), PreviewState::new());
+                st.resolve(Instant::now(), &s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 1, "{status:?} adapter {i}");
+                st.resolve(Instant::now(), &s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 1, "{status:?} adapter {i}: unchanged");
+                s.advance();
+                st.resolve(Instant::now(), &s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 2, "{status:?} adapter {i}: changed");
+                st.finalize(&s, Some(adapter));
+                assert_eq!(s.row_calls.get(), 3, "{status:?} adapter {i}: finalized");
+            }
+            let s = screen();
+            PreviewState::new().resolve(Instant::now(), &s, None);
+            assert_eq!(s.row_calls.get(), 0, "{status:?} without an adapter");
         }
     }
 
