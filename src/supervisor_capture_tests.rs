@@ -729,8 +729,9 @@ fn spawn_omp_loads_the_capture_extension() {
     assert!(t.resume_id.is_none(), "omp cannot pin an id at launch");
 }
 
-/// Resolve a relative `FLEETCOM_RUNTIME_DIR` before passing paths under it to an agent:
-/// the task can run in another directory. Cover every agent with an injected asset.
+/// For each agent with an injected asset, launch in a different directory from the
+/// supervisor. With a relative `FLEETCOM_RUNTIME_DIR`, expect absolute paths to both
+/// the asset and the capture file.
 #[test]
 fn a_relative_runtime_root_reaches_every_agent_as_absolute_paths() {
     let dir = scratch("cap_relative_root");
@@ -764,7 +765,7 @@ fn a_relative_runtime_root_reaches_every_agent_as_absolute_paths() {
             .iter()
             .find(|arg| arg.contains(asset))
             .unwrap_or_else(|| panic!("{agent}: no {asset} in {argv:?}"));
-        // codex receives its path inside a TOML override.
+        // Look for the Codex notifier path inside the TOML override.
         let injected = Path::new(
             injected
                 .trim_start_matches("notify=[\"")
@@ -778,9 +779,9 @@ fn a_relative_runtime_root_reaches_every_agent_as_absolute_paths() {
     }
 }
 
-/// An `agy` spawn receives the embedded flag, then the settings overlay beside its capture
-/// file, and the environment for the title command. agy cannot pin an ID at launch, so the
-/// task carries no session ID.
+/// Launch agy with `--no-server`, the settings file beside the capture file, and the
+/// environment for the title command. Expect no session ID because we cannot pin one at
+/// launch.
 #[test]
 fn spawn_agy_embeds_the_conversation_and_layers_the_title_command() {
     let dir = scratch("cap_agy");
@@ -1418,9 +1419,8 @@ fn refused_codex_capture_keeps_the_launch_target() {
     );
 }
 
-/// Run `--agy-state-v1` in-process for the sole task, using its capture file as the
-/// environment and `pid` as the title command's parent. Return the ID written, as for a
-/// binary invocation from the title command.
+/// Call the `--agy-state-v1` validator directly. Supply the sole task's capture path and
+/// pass `pid` as the title command's `$PPID`. Return the ID we wrote, if any.
 fn report_state(s: &Supervisor, pid: u32, conversation: &str) -> Option<String> {
     let cap = s.tasks[0]
         .process
@@ -1446,10 +1446,9 @@ fn leader(s: &Supervisor) -> u32 {
         .expect("a spawned task has a pid")
 }
 
-/// Report states in the order seen from one agy process: an empty ID before the first
-/// prompt, the assigned ID, then an empty ID during an Agent View switch. Save the assigned
-/// ID after the last one, and rerun on it. Follow a switch to another conversation in the
-/// rerun, over the launch target.
+/// Simulate a fresh launch, a first prompt, and a switch in Agent View. Save and reuse
+/// the assigned ID despite the empty ID during the switch. On rerun, switch conversations
+/// and save the new ID in place of the launch ID.
 #[test]
 fn agy_state_reports_drive_save_and_rerun() {
     let dir = scratch("agy_states");
@@ -1507,9 +1506,8 @@ fn agy_state_reports_drive_save_and_rerun() {
     );
 }
 
-/// For an agy task loaded on a chosen conversation, reject a valid ID stamped by a process
-/// other than the task leader and keep the launch target. Accept the same ID from the
-/// leader.
+/// Resume a conversation in agy. Keep the launch ID after receiving a valid UUID from a
+/// foreign process, then accept that same UUID from the task leader.
 #[test]
 fn agy_state_from_a_foreign_process_keeps_the_launch_target() {
     let dir = scratch("agy_foreign");
@@ -2114,8 +2112,8 @@ fn managed_rerun_resumes_the_captured_id_from_the_binary_path_finds_now() {
     assert_eq!(s.tasks[0].run, 1, "the finished task is preserved");
 }
 
-/// Without a known ID, start a fresh conversation on rerun. With no pin support in omp or
-/// agy, use only the overlay on both runs.
+/// Without a known ID, start fresh on rerun. Since we cannot pin an ID in omp or agy,
+/// pass only the overlay on both launches.
 #[test]
 fn managed_rerun_without_an_id_starts_fresh() {
     for (agent, overlay) in [
@@ -2129,7 +2127,7 @@ fn managed_rerun_without_an_id_starts_fresh() {
         s.spawn_agent(agent, &dir, None);
         let first = wait_argv(&mut s, &dir.join("argv"));
         let id = s.tasks[0].id;
-        // The overlay ends in one asset path.
+        // Check the flags separately from the final asset path.
         assert_eq!(first[..first.len() - 1], *overlay, "{agent}");
         assert!(s.tasks[0].resume_id.is_none(), "{agent} cannot pin an id");
         wait_for_lifecycle(&mut s, id, |l| l == Lifecycle::Ok);

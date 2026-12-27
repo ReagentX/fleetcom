@@ -2501,8 +2501,9 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
     assert!(!argv[1].contains("--resume"), "{argv:#?}");
 }
 
-/// Resume the captured conversation after the user enters `/resume` in fresh Claude,
-/// Omp, or agy, even before a turn. Start Claude fresh if we captured only its startup hook.
+/// After `/resume` in a fresh Claude, omp, or agy session, reopen the captured
+/// conversation on upgrade even before a turn. With only Claude's startup hook, start
+/// fresh.
 #[test]
 fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
@@ -2518,13 +2519,13 @@ fn upgrade_resumes_a_conversation_opened_without_a_turn() {
             format!(r#"{{"reason":"session_switch","sessionId":"{OPENED}"}}"#),
             true,
         ),
-        // The stub writes the stamp above this ID, as for Claude.
+        // Prefix the ID with the task leader's PID in the stub, as for Claude.
         ("agy", OPENED.to_string(), true),
     ];
     for (n, (agent, payload, resumes)) in cases.into_iter().enumerate() {
         let dir = scratch(&format!("upgrade_opened_{n}"));
-        // Match agy's v1 slot, which has no trailing newline; the JSON payloads are
-        // accepted without one.
+        // Omit the trailing newline for agy's v1 format. We can parse the Claude and omp
+        // JSON without it too.
         std::fs::write(dir.join("opened"), payload).unwrap();
         let (mut s, id) = stub_fleet(&dir, agent, None);
         make_stale(&mut s, &dir, agent, id);

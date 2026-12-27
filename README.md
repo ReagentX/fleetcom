@@ -42,7 +42,7 @@ Managing several long-lived commands across terminal panes is pesky, especially 
 - Keep tasks running under a daemon across client disconnects.
 - Save and reload task recipes: directories, commands, group assignments, display names, tags, the flagship, and which tasks had finished.
 - Rerun a completed task in place, keeping its identity, group, and name.
-- Launch `claude`, `codex`, `grok`, `omp`, and `agy` as managed agents, and resume their conversations on rerun and reload.
+- Launch `claude`, `codex`, `grok`, `omp`, and `agy` as managed agents. Resume conversations when you rerun a task or reload a session.
 - Recover the current task set from automatic snapshots.
 
 ## Documentation
@@ -105,7 +105,7 @@ Use `fleetcom` for concurrent build, test, watch, server, and interactive-agent 
 - You need one place to observe, tag, and attach to several long-lived commands.
 - You need to reattach to jobs after closing a terminal.
 - You launch the same set of commands often enough to justify a saved session.
-- You want captured agent conversations (`claude`, `codex`, `grok`, `omp`, `agy`) to resume on rerun.
+- You want to resume a conversation in `claude`, `codex`, `grok`, `omp`, or `agy` when you rerun a task.
 
 ### When to avoid `fleetcom`
 

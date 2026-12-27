@@ -35,10 +35,10 @@ const CODEX_HEADER: &str = r#"{"timestamp":"2026-10-04T17:49:56.012Z","ordinal":
 /// Conversation ID reported by the `agy` stub.
 const AGY_ID: &str = "c8c4a5cc-0b32-4ba0-a6b4-6ed08c218e0d";
 
-/// Account email in the `agy` stub's session state. It must never reach the slot.
+/// Account email for the `agy` stub. Never store it in the capture file.
 const AGY_EMAIL: &str = "someone@example.com";
 
-/// Session state JSON that agy passes to its title command, on `conversation`.
+/// Session JSON for the agy title command on `conversation`.
 fn agy_state(conversation: &str) -> String {
     format!(
         r#"{{"conversation_id":"{conversation}","session_id":"{conversation}","email":"{AGY_EMAIL}","cwd":"/w"}}"#
@@ -148,14 +148,14 @@ fi"#,
     write_executable(&s.bin().join("codex"), &body);
 }
 
-/// Install an `agy` stub to report only through the injected title command, as in the real
-/// TUI: read the command from the `--settings` file and run it through `sh -c` with the
-/// state on stdin, first on a conversation, then with an empty ID as during an Agent View
-/// switch. Record the command's output, then publish argv last by renaming a complete file
-/// into place: once it is visible, both reports are done.
+/// Install an `agy` stub and report only through the injected title command. Read the
+/// command from the `--settings` file and run it through `sh -c` with the state on stdin.
+/// Send a valid ID, then an empty ID to simulate a switch in Agent View. Record the
+/// output of both calls before renaming the argv file into place so we can wait for both
+/// reports by polling for that file.
 ///
-/// `sed` decodes the command: in compact JSON it is the only `"command":"…"` member, and
-/// its only escapes are backslash pairs.
+/// Use `sed` to extract the only `"command":"…"` member in the compact JSON. To decode
+/// the escapes in this command, remove the backslash before each escaped character.
 fn install_agy_stub(s: &Scratch) {
     let body = format!(
         r#"settings=''
@@ -180,7 +180,7 @@ mv '{rec}.tmp' '{rec}'"#,
     write_executable(&s.bin().join("agy"), &body);
 }
 
-/// Wait for the `agy` stub's argv record, then return and remove it.
+/// Wait for the argv file, read it, then remove it before returning the arguments.
 fn take_agy_argv(s: &Scratch) -> Vec<String> {
     let rec = s.record("agy");
     assert!(
@@ -495,9 +495,9 @@ fn codex_notify_mode_runs_headless() {
     assert_eq!(names, ["task-1-0.json"], "no temporary file may remain");
 }
 
-/// Run agy's title command through the daemon's own binary. Persist the ID reported under
-/// the task leader's PID, preserve it after a state without one, and reapply the overlay on
-/// reload.
+/// Run the injected title command with the daemon's executable. Save the ID from the task
+/// leader even after receiving an empty ID. On reload, resume the same conversation and
+/// reapply the overlay.
 #[test]
 fn agy_title_command_drives_save_and_load_resumes() {
     let s = Scratch::new("agy");
@@ -533,8 +533,8 @@ fn agy_title_command_drives_save_and_load_resumes() {
         "neither the raw state nor a temporary file may stay in the namespace"
     );
 
-    // Save only after the exit: the accepted stamp proves that the title command's parent
-    // is the task leader.
+    // Save after exit to verify we can still check the parent PID of the title command
+    // against the task leader's PID.
     wait_sole_task_ok(&latest);
     let recipe = save_once(&mut stream, &s.recipe("story"), "story");
     assert!(
@@ -559,9 +559,9 @@ fn agy_title_command_drives_save_and_load_resumes() {
     stop_daemon(&mut daemon);
 }
 
-/// Run state mode without terminal setup or daemon autostart. With no TTY, write the stamped
-/// ID and exit 0 without output. Refuse an empty ID, an invalid PID, and oversized input with
-/// exit 1 and no write. Without a capture path, write nothing.
+/// Run `--agy-state-v1` without a TTY or daemon. Expect a stamped ID and exit 0 without
+/// output. For an empty ID, invalid PID, oversized input, or missing capture path, expect
+/// exit 1 and no write.
 #[test]
 fn agy_state_mode_runs_headless() {
     let s = Scratch::new("agy_mode");

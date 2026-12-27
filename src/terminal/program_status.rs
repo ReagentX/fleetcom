@@ -1,6 +1,5 @@
-//! OSC 7501 program status: agent CLIs (claude, codex, grok, omp, agy) report
-//! their own state as `ESC ] 7501 ; key=value:…` records, and ask whether the
-//! terminal reads them with the query `ESC ] 7501 ; ?`.
+//! OSC 7501 program status. Read `ESC ] 7501 ; key=value:…` records from claude, codex,
+//! grok, omp, and agy. Answer `ESC ] 7501 ; ?` to advertise support.
 //!
 //! vte 0.15's `osc_dispatch` handles a fixed set of OSC numbers and sends every
 //! other one to `_ => unhandled(params)`, so no `Handler` method ever sees 7501.
@@ -52,9 +51,8 @@ pub enum Kind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProgramStatus {
     pub state: State,
-    /// The record's `title`, decoded like `msg`: the name agy gives the
-    /// conversation. `None` also when the conversation has no title, so never
-    /// fill it in from an earlier record.
+    /// Conversation title from this record. Decode `title` like `msg`. On a switch to an
+    /// untitled conversation, return `None` instead of reusing the previous title.
     pub title: Option<String>,
     /// The record's `msg`, decoded and passed through `sanitize_title`; `None`
     /// when absent, undecodable, or empty after sanitizing.
@@ -214,9 +212,9 @@ fn parse(payload: &[u8], terminator: Terminator) -> Option<Sequence> {
     parse_record(payload).map(Sequence::Record)
 }
 
-/// Parse `:`-separated `key=value` fields in any order. `app` is parsed past;
-/// unknown keys and fields without `=` are ignored. Return `None` for a missing
-/// or unknown `state`, or a repeated known key.
+/// Parse `:`-separated `key=value` fields in any order. Ignore `app`, unknown keys, and
+/// fields without `=`. Return `None` for a missing or unknown `state` or a repeated known
+/// key.
 fn parse_record(payload: &[u8]) -> Option<Record> {
     let (mut state, mut kind, mut id, mut title, mut msg) = (None, None, None, None, None);
     for field in payload.split(|&b| b == b':') {
@@ -270,9 +268,8 @@ fn parse_kind(kind: &[u8]) -> Option<Kind> {
     }
 }
 
-/// Decode a `title` or `msg` value, padded standard base64 holding UTF-8 text,
-/// then sanitize it for display. A failure drops only that field, never the
-/// record.
+/// Decode `title` or `msg` from padded standard base64 to UTF-8, then sanitize the text
+/// for display. On failure, discard only that field and keep the record.
 fn decode_text(raw: &[u8]) -> Option<String> {
     let text = String::from_utf8(B64.decode(raw).ok()?).ok()?;
     // `sanitize_title` deletes controls before it collapses whitespace, so a
@@ -782,9 +779,9 @@ mod tests {
         }
     }
 
-    /// agy's id-less records: `title` in every state, `msg` beside it only in
-    /// `blocked`, `done` and `error`, and neither before the conversation has a
-    /// title.
+    /// For agy's id-less records, expect `title` in every state once we have a
+    /// conversation title. Expect `msg` alongside it only for `blocked`, `done`, and
+    /// `error`. Before the first title, expect neither field.
     #[test]
     fn agy_records_keep_title_and_msg_apart() {
         let kite = b64("Write a kite story");
@@ -882,7 +879,7 @@ mod tests {
         assert_eq!(one(&st("state=idle:state=working")), None);
         assert_eq!(one(&st("state=idle:msg=YQ==:msg=Yg==")), None);
         assert_eq!(one(&st("state=idle:title=YQ==:title=Yg==")), None);
-        // Undecodable values repeat the key all the same.
+        // Reject duplicate keys even with undecodable values.
         assert_eq!(one(&st("state=idle:title=:title=")), None);
     }
 
@@ -925,8 +922,8 @@ mod tests {
         assert_eq!(one(&bytes), Some(set(State::Done, None, None)));
     }
 
-    /// A `title` that fails base64, fails UTF-8, or sanitizes to nothing is
-    /// dropped; the rest of the record, `msg` included, is kept.
+    /// Discard only `title` on invalid base64, invalid UTF-8, or empty text after
+    /// sanitizing. Keep the rest of the record, including `msg`.
     #[test]
     fn bad_title_drops_only_title() {
         let msg = b64("two");
@@ -946,8 +943,8 @@ mod tests {
         assert_eq!(one(&bytes), Some(set(State::Done, None, None)));
     }
 
-    /// `msg` and `title` text goes through `sanitize_title`: controls and bidi
-    /// overrides stripped, whitespace collapsed.
+    /// Sanitize both `msg` and `title` with `sanitize_title`. Strip controls and bidi
+    /// overrides and collapse whitespace.
     #[test]
     fn text_is_sanitized() {
         let raw = b64("\u{202E}approve\x07 \x1b[31mrm\u{2066}  -rf\n");
@@ -984,9 +981,8 @@ mod tests {
         }
     }
 
-    /// A title lasts as long as its own record: the next id-less record without
-    /// `title=` leaves none, whatever its state, and neither does one whose
-    /// title is undecodable.
+    /// Never carry a title across id-less records. Clear the old title on a missing or
+    /// undecodable `title`, regardless of the new state.
     #[test]
     fn a_title_is_not_carried_to_the_next_record() {
         let titled = format!("state=working:title={}", b64("Write a kite story"));

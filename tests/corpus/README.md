@@ -37,7 +37,7 @@ Screen mode:
 - For Codex 0.162.1 and 0.174.0, capture the default alternate screen from startup: prefix the `idle`, `working`, `queued`, and `done` fixtures from 0.174.0, and `ran_done` from 0.162.1, with `1049h`.
 - Use the inline layout for older Codex fixtures, omp, and agy.
 
-Geometry is 40×120 unless noted. `preview_codex_reasoning.bin` is 40×80, bottom-anchored on a 40-row screen to reproduce the inline layout. `preview_agy_working_w38.bin` is 40×38.
+Replay at 40×120 with two exceptions. Use 40×80 for `preview_codex_reasoning.bin`, anchored at the bottom of the screen to reproduce the inline layout, and 40×38 for `preview_agy_working_w38.bin`.
 
 ### Codex
 
@@ -81,13 +81,15 @@ We rebuilt the three blocked-state fixtures on 2026-12-05 from grok 1.0.104 scre
 
 ### agy
 
-We built the agy fixtures on 2026-12-27 from screens of agy 1.6.4, captured the same day at 40×120 and 40×38:
+On 2026-12-27, we captured agy 1.6.4 screens at 40×120 and 40×38 and built the fixtures from those captures.
 
-- Include all 40 rows of each screen, with trailing spaces trimmed. No terminal colours are included.
-- The account and path text in the header is replaced with same-width synthetic values.
-- agy draws on the primary screen by default, so there is no alternate-screen entry.
-- The composer is a `>` row between two `─` rules as wide as the terminal. The shorter `─` rule higher up (60 characters at 120 columns, 35 at 38) is above the echo of a submitted prompt.
-- None of the fixtures is from the middle of a streamed reply, when no status row is painted either. For that state, use `preview_agy_subagent.bin`: reply text directly above the composer, without a status row.
+- We kept all 40 rows, trimmed trailing spaces, and omitted terminal colors.
+- We replaced the account and path in the header with synthetic values of the same width.
+- We used the default primary screen and omitted the alternate-screen entry.
+
+Look for `>` between two full-width `─` rules to locate the composer. Above a submitted prompt, expect a shorter rule (60 characters at 120 columns, 35 at 38).
+
+We didn't capture a reply mid-stream. To test that layout, use `preview_agy_subagent.bin`. In both cases, we see reply text directly above the composer without a status row.
 
 ### Fixture list
 
@@ -132,17 +134,17 @@ We built the agy fixtures on 2026-12-27 from screens of agy 1.6.4, captured the 
 | `preview_omp_idle_titled.bin` | `preview_omp_idle.bin` after a `π > fix the parser` title announce | idle prefix stripped and `fix the parser` rendered in the primary-screen title tier |
 | `preview_omp_working.bin` | omp 18.8.7 mid tool call: `⎋ List files in current directory` working row, `⠇ 4s >` status band, composer gutter | negative: no anchor on the working row or band; fall-through to the floor tier |
 | `preview_omp_working_titled.bin` | `preview_omp_working.bin` after a `π ⠇ List files in current directory` title announce | frame folded to `⠋ List files in current directory` in the primary-screen title tier |
-| `preview_agy_working.bin` | agy 1.6.4, captured 2026-12-27: `⣷ Running command...` over a `└ Tip: …` row, `○ Running (sleep 3)` tool row above it | `agy:spinner` read through the tip row; label from the right side of the footer |
-| `preview_agy_working_thought.bin` | agy 1.6.4, captured 2026-12-27: `⣷ Word count pacing … but expanding... 3s`, a long status cut by agy | agy's own `...` kept, elapsed counter removed |
-| `preview_agy_working_subagent.bin` | agy 1.6.4, captured 2026-12-27: `⢿ Generating...` with a subagent panel and a third full-width rule below the composer | composer found above the panel; `· 1 subagent · /agents` footer segments left out of the label |
-| `preview_agy_working_queued.bin` | agy 1.6.4, captured 2026-12-27: `⣯ Running command... 3s` over a tip row and two `▸ …` queued messages | `agy:spinner` read through the queued messages |
-| `preview_agy_working_draft.bin` | agy 1.6.4, captured 2026-12-27: `⢿ Running command... 1s` with a three-line draft in the composer | composer matched around a multi-line draft |
-| `preview_agy_working_w38.bin` | agy 1.6.4, captured 2026-12-27: `⣯ Running command... 1s` at 40×38, 38-character composer rules, no right side in the footer | no minimum rule width; no model prefix without a right side |
-| `preview_agy_idle.bin` | agy 1.6.4, captured 2026-12-27: launch state with the header, a bare `>` composer, and a `Gemini Helium · low` footer without a mode | `Antigravity CLI` returned by `agy:idle` |
-| `preview_agy_done.bin` | agy 1.6.4, captured 2026-12-27: finished turn, `● Ran (sleep 3)` and the reply `ok` above the composer | `agy:idle`; tool and reply rows excluded |
-| `preview_agy_subagent.bin` | agy 1.6.4, captured 2026-12-27: a subagent is running and no status row is painted, reply text above the composer, subagent panel below it | `agy:idle` without a status row; the panel is not read as a status |
-| `preview_agy_approval.bin` | agy 1.6.4, captured 2026-12-27: command approval, `> 1. Yes, run command` menu in place of the composer, `⚑ 1 needs you` in the footer | negative: no anchor on the menu or on a single full-width rule; floor-tier fallback, label still read |
-| `preview_agy_model_dialog.bin` | agy 1.6.4, captured 2026-12-27: `/model` dialog painted below a composer that is still on the screen | negative: composer refused with foreign rows below it; floor-tier fallback, label still read |
+| `preview_agy_working.bin` | `⣷ Running command...` between the `○ Running (sleep 3)` tool row and a `└ Tip: …` row | Skip the tip, match `agy:spinner`, and read the label from the right side of the footer. |
+| `preview_agy_working_thought.bin` | Truncated status, `⣷ Word count pacing … but expanding... 3s` | Keep the final `...` and remove the elapsed time. |
+| `preview_agy_working_subagent.bin` | `⢿ Generating...` with a subagent panel and a third full-width rule below the composer | Locate the composer above the panel. Omit `· 1 subagent · /agents` from the label. |
+| `preview_agy_working_queued.bin` | `⣯ Running command... 3s` above a tip and two `▸ …` queued messages | Skip the queued messages and tip to match `agy:spinner`. |
+| `preview_agy_working_draft.bin` | `⢿ Running command... 1s` with a three-line draft | Match the composer around all three lines. |
+| `preview_agy_working_w38.bin` | `⣯ Running command... 1s` at 40×38, with only the left side of the footer | Accept 38-character rules and omit the model prefix. |
+| `preview_agy_idle.bin` | Initial header, bare `>` composer, and `Gemini Helium · low` footer without a mode | Return `Antigravity CLI` under `agy:idle`. |
+| `preview_agy_done.bin` | Finished turn with `● Ran (sleep 3)` and the reply `ok` above the composer | Ignore the tool and reply rows and match `agy:idle`. |
+| `preview_agy_subagent.bin` | Active subagent, reply above the composer, panel below, no status row | Ignore the panel and match `agy:idle`. |
+| `preview_agy_approval.bin` | `> 1. Yes, run command` approval menu in place of the composer, `⚑ 1 needs you` in the footer | Ignore the menu and single full-width rule. Use the floor and check the footer label separately. |
+| `preview_agy_model_dialog.bin` | Open `/model` dialog below the visible composer | Reject the composer because of the dialog rows below it. Use the floor and check the footer label separately. |
 | `preview_trunc_claude.bin` | synthetic 40×80: spinner row truncated inside its parenthetical | `Hashing…` still extracted by head match |
 | `preview_trunc_codex.bin` | synthetic 40×80: working row truncated inside the `/ps` hint | head still matched; key-hint suffix omitted |
 | `preview_trunc_grok.bin` | synthetic 40×80: spinner label truncated with the CLI's ellipsis | CLI's own `…` kept verbatim |

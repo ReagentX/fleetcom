@@ -1,13 +1,12 @@
-//! For managed launches, capture the conversation ID that the Antigravity CLI (`agy`)
-//! assigns: no flag pins one on a fresh launch. Launch with `--no-server`, and layer a
-//! `title` command over the user's settings through `--settings`. agy runs that command on
-//! each state change with the session state as JSON on stdin.
+//! Capture the conversation ID for a managed Antigravity CLI (`agy`) task. We cannot pin
+//! an ID on a fresh launch. Instead, pass `--no-server` and use `--settings` to override
+//! `title` for this session. On each state change, read the session JSON from the title
+//! command's stdin.
 //!
-//! Pass each state to `fleetcom --agy-state-v1` ([`record_state`]). Replace the capture file
-//! with the PID of the agy process and the conversation ID, and with nothing else: the
-//! account email, quota, and working directory are in the same JSON. Write nothing for a
-//! state without a valid ID, to preserve an accepted one: `conversation_id` is `""` before
-//! the first prompt and briefly during a switch in agy's Agent View.
+//! In `fleetcom --agy-state-v1` ([`record_state`]), write only the agy PID and
+//! conversation ID. Discard the other fields, including the account email, quota, and
+//! working directory. If we receive no valid ID, keep the previous capture. We see
+//! `"conversation_id":""` before the first prompt and briefly during an Agent View switch.
 
 use std::{
     io::Read,
@@ -19,13 +18,12 @@ use super::{
 };
 use crate::task::positive_pid;
 
-/// Keep the conversation in the task's process, under `fleetcom` supervision. Without this
-/// flag, a user setting (`sharedServer` or `agentViewOnStart`) can attach the launch to
-/// agy's shared background server, where turns outlive the task.
+/// Keep the conversation in the task's process. With `sharedServer` or `agentViewOnStart`
+/// enabled, we could otherwise connect to a shared server and leave a turn running after
+/// killing the task.
 const EMBEDDED_FLAG: &str = "--no-server";
 
-/// Upper bound on the state JSON read from stdin. A state is one small object; refuse
-/// anything past 1 MiB instead of buffering an unbounded stream.
+/// Limit the session JSON to 1 MiB to bound how much we buffer from stdin.
 const STATE_MAX: u64 = 1024 * 1024;
 
 /// Status-line prefix for a launch with only [`EMBEDDED_FLAG`].
@@ -38,17 +36,15 @@ impl Harness for Agy {
         ("agy", "--resume")
     }
 
-    /// Include [`EMBEDDED_FLAG`] on every launch. Append the settings overlay and set the
-    /// environment for its command only when this binary is usable; otherwise, include a
-    /// notice explaining why capture is disabled. Omit the session flag: you cannot pin an
-    /// agy ID at launch.
+    /// Always pass [`EMBEDDED_FLAG`]. With a usable fleetcom executable, add the settings
+    /// overlay and the environment variables for the title command. Otherwise, report why
+    /// we skipped capture. Omit the session flag because we cannot pin an agy ID.
     fn overlay(&self, capture: &CapturePaths, _home: Option<&Path>) -> SpawnPlan {
         let mut plan = SpawnPlan {
             args: vec![EMBEDDED_FLAG.into()],
             ..SpawnPlan::default()
         };
-        // Only this binary writes the slot. Without a usable path, leave the user's own
-        // `title` setting in place: no ID could be captured in exchange for it.
+        // Without a way to record the ID, leave the user's `title` command in place.
         let Some(binary) = &capture.fleetcom_binary else {
             plan.notice = Some(format!(
                 "{CAPTURE_OFF}: fleetcom binary replaced; restart the daemon"
@@ -66,30 +62,30 @@ impl Harness for Agy {
         plan
     }
 
-    /// Accept exactly `<pid>\n<uuid>`: the v1 format written by [`record_state`]. Require
-    /// the decimal `pid` of the task leader on the first line. agy is executed directly, so
-    /// the leader is the agy process that ran the title command. Do not trim whitespace; no
-    /// trailing newline is written in that format. Without a task PID, ownership cannot be
-    /// checked.
+    /// Accept exactly `<pid>\n<uuid>`, the v1 format from [`record_state`]. Check the
+    /// first line against the task leader's decimal PID. Since we execute agy directly,
+    /// we expect the same PID as the title command's `$PPID`. Reject captures without a
+    /// known leader PID or with any extra whitespace, including a trailing newline.
     fn parse_capture(&self, payload: &str, pid: Option<u32>) -> Option<String> {
         let id = payload.strip_prefix(&format!("{}\n", pid?))?;
         is_uuid(id).then(|| id.to_string())
     }
 
-    /// Accept any valid capture because every ID agy reports is resumable: one that was
-    /// never prompted (after `/new`), and one whose process was terminated mid-turn.
+    /// Treat every valid capture as resumable. We can resume even before the first prompt
+    /// after `/new` or after terminating agy mid-turn.
     fn opened_conversation(&self, payload: &str, pid: Option<u32>) -> bool {
         self.parse_capture(payload, pid).is_some()
     }
 }
 
-/// Validate one session state through `--agy-state-v1` and replace the capture file with
-/// `<pid>\n<uuid>`. `pid` is the title command's `$PPID`: the agy process that ran it. Read
-/// the state JSON from `state` and the slot's path from [`CAPTURE_ENV`] in `env`.
+/// Validate one session state for `--agy-state-v1`. Read JSON from `state` and the
+/// capture path from [`CAPTURE_ENV`] in `env`. For `pid`, pass the title command's
+/// `$PPID` to identify the agy process.
 ///
-/// Return the ID written. Return `None` without writing if no capture path is set, `pid` is
-/// not a positive decimal, `state` is longer than [`STATE_MAX`] or is not JSON,
-/// `conversation_id` is not a strict UUID, or the write fails.
+/// Replace the capture file with `<pid>\n<uuid>` and return the conversation ID. Require
+/// a positive decimal PID, at most [`STATE_MAX`] bytes of UTF-8 JSON, and a strict UUID
+/// in `conversation_id`. Return `None` and leave the previous capture intact on a missing
+/// or empty path, invalid input, or an I/O error.
 pub fn record_state(
     pid: &str,
     state: impl Read,
@@ -102,9 +98,8 @@ pub fn record_state(
     Some(id)
 }
 
-/// Read all of `state`. Return `None` past [`STATE_MAX`] bytes, on a read error, or for
-/// text that is not UTF-8. Read one byte past the bound to tell a full-length state from a
-/// longer one: a truncated read is not proof of an invalid state.
+/// Read one byte past [`STATE_MAX`] to distinguish an input of exactly that length from a
+/// longer one. Return `None` on excess input, invalid UTF-8, or a read error.
 fn read_state(state: impl Read) -> Option<String> {
     let mut text = Vec::new();
     let read = state.take(STATE_MAX + 1).read_to_end(&mut text).ok()?;
@@ -131,7 +126,7 @@ mod tests {
     /// The overlay path from [`paths`].
     const SETTINGS: &str = "/tmp/Application Support/agy-settings.json";
 
-    /// Task leader PID used by the capture-gate cases.
+    /// Task leader PID for capture validation.
     const OWNER: u32 = 4242;
 
     /// Parse `payload` as the capture file of a task led by [`OWNER`].
@@ -156,9 +151,9 @@ mod tests {
         names
     }
 
-    /// For fresh launches, include only the overlay and ignore the minted ID: pinning is
-    /// unsupported. For resumes, specify the conversation first. Set the capture file and
-    /// the validation binary in the environment in both cases.
+    /// On a fresh launch, ignore the generated ID because we cannot pin one. On resume,
+    /// specify the conversation before the overlay. In both cases, set the paths to the
+    /// capture file and the validator in the environment.
     #[test]
     fn managed_argv_embeds_the_conversation_and_layers_settings() {
         let fresh = plan(&Agy, &Intent::Fresh, Some(ID), &paths(), None);
@@ -186,8 +181,8 @@ mod tests {
         assert_eq!(resume.notice, None);
     }
 
-    /// Without a usable binary, include only the embedded flag and a notice. On managed
-    /// resumes, preserve the conversation selection before the reduced overlay.
+    /// Without a usable fleetcom executable, pass only `--no-server` and report why we
+    /// skipped capture. On resume, keep `--resume <uuid>` before `--no-server`.
     #[test]
     fn overlay_without_a_usable_binary_keeps_only_the_embedded_flag() {
         let paths = CapturePaths {
@@ -209,9 +204,8 @@ mod tests {
         }
     }
 
-    /// Write exactly the PID and the ID. Replace the entire previous slot, including any
-    /// excess bytes, and leave no temporary file. Keep every other field of the state out
-    /// of the namespace.
+    /// Replace the entire slot with just the PID and conversation ID. Check for leftover
+    /// bytes, temporary files, and any other session fields in the namespace.
     #[test]
     fn record_state_writes_only_the_pid_and_the_id() {
         let slot = temp("agy_state_write");
@@ -226,7 +220,7 @@ mod tests {
         assert_eq!(parse_owned(&written).as_deref(), Some(ID));
         assert_eq!(names(&slot), ["task-1-0.json"]);
 
-        // A switched conversation replaces the accepted one.
+        // After a switch, keep only the new conversation ID.
         assert_eq!(
             record(&cap, "4242", &agy_state(OTHER)).as_deref(),
             Some(OTHER)
@@ -234,8 +228,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&cap).unwrap(), format!("4242\n{OTHER}"));
     }
 
-    /// Refuse before touching the slot: create none, and leave an accepted one unchanged.
-    /// An empty ID is routine, before the first prompt and during an Agent View switch.
+    /// On invalid input, neither create a slot nor overwrite an accepted ID. Expect an
+    /// empty ID before the first prompt and during a switch in Agent View.
     #[test]
     fn record_state_refuses_without_writing() {
         let slot = temp("agy_state_refuse");
@@ -249,7 +243,7 @@ mod tests {
             agy_state(&ID.to_uppercase()),
             agy_state(&ID[..35]),
             agy_state(&format!("{ID}\\n")),
-            // The same value under the sibling key is not a fallback.
+            // Never substitute `session_id` for a missing `conversation_id`.
             format!(r#"{{"session_id":"{ID}"}}"#),
             format!(r#"{{"conversation_id":["{ID}"]}}"#),
             r#"{"conversation_id":7}"#.to_string(),
@@ -274,8 +268,8 @@ mod tests {
         assert_eq!(names(&slot), ["task-2-0.json"], "no slot or temporary file");
     }
 
-    /// Require a positive decimal PID even with a valid state. No task leader matches any
-    /// other stamp, so an accepted ID would be lost for nothing.
+    /// Require a positive decimal PID before replacing an accepted ID. We cannot verify
+    /// ownership on read with any other stamp.
     #[test]
     fn record_state_requires_a_positive_decimal_pid() {
         let slot = temp("agy_state_pid");
@@ -301,9 +295,8 @@ mod tests {
         assert_eq!(names(&slot), ["task-1-0.json"]);
     }
 
-    /// Accept a state of exactly [`STATE_MAX`] bytes. Refuse one byte more, padded with
-    /// trailing whitespace so that the state is still valid JSON at any cut past the
-    /// object.
+    /// Accept exactly [`STATE_MAX`] bytes and reject one byte more. Pad with whitespace
+    /// to test the size limit with valid JSON on both sides of the boundary.
     #[test]
     fn record_state_bounds_the_state() {
         let slot = temp("agy_state_bound");
@@ -322,9 +315,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&cap).unwrap(), format!("4242\n{ID}"));
     }
 
-    /// Without a capture path, write nothing even for a valid state; treat an empty path as
-    /// unset. Refuse a write when the slot's directory is gone, as after dropping the
-    /// daemon's namespace.
+    /// Treat an empty capture path as unset. Without a path, write nothing even for a
+    /// valid state. Expect a write error after removal of the namespace directory.
     #[test]
     fn record_state_needs_a_writable_slot() {
         for capture in [None, Some(PathBuf::new())] {
@@ -341,8 +333,8 @@ mod tests {
         assert_eq!(names(&slot), Vec::<String>::new());
     }
 
-    /// Accept only the leader's exact stamp. Reject other PIDs, including those that share a
-    /// decimal prefix or suffix, and every capture when the task has no PID.
+    /// Require the exact task leader PID. Reject a prefix or suffix match and refuse
+    /// every capture without a known PID.
     #[test]
     fn parse_capture_refuses_a_foreign_stamp() {
         let owned = format!("{OWNER}\n{ID}");
@@ -359,8 +351,8 @@ mod tests {
         }
     }
 
-    /// Require a strict UUID and nothing else after a valid stamp: the ID becomes a resume
-    /// argv element and a session-file field. Refuse every torn prefix of a complete slot.
+    /// Require exactly one strict UUID after the stamp because we use it in both the
+    /// resume argv and the session file. Reject every incomplete prefix.
     #[test]
     fn parse_capture_returns_only_strict_ids_under_a_valid_stamp() {
         for rest in [
@@ -387,7 +379,7 @@ mod tests {
         }
     }
 
-    /// Any accepted capture is an open conversation; a refused one is not.
+    /// Count a conversation as open only after accepting the capture.
     #[test]
     fn opened_conversation_follows_parse_capture() {
         let owned = format!("{OWNER}\n{ID}");

@@ -41,10 +41,10 @@ pub const CAPTURE_ENV: &str = "FLEETCOM_CAPTURE_FILE";
 /// configured so inherited values cannot reach the capture script.
 pub const NOTIFY_CHAIN_ENV: &str = "FLEETCOM_NOTIFY_CHAIN";
 
-/// Environment variable for the fleetcom executable used by the injected `codex` notifier
-/// and `agy` title command. Set it from the daemon's path on each launch so reports are
-/// validated through `--codex-notify-v1` or `--agy-state-v1` with the same binary used to
-/// install the asset. When the path is unusable, omit the variable and the injection.
+/// Path to the daemon executable. Set this variable at launch to validate Codex
+/// notifications with `--codex-notify-v1` and agy states with `--agy-state-v1`. Use the
+/// same executable we used to install the asset. Without a usable path, skip both the
+/// override and the injection.
 pub const BINARY_ENV: &str = "FLEETCOM_BINARY";
 
 /// Launch, capture, and resume behavior for one agent CLI.
@@ -306,8 +306,7 @@ pub struct CapturePaths {
     /// Extension module loaded by `omp -e`, which appends to the user's own
     /// extensions rather than replacing them.
     pub omp_capture: PathBuf,
-    /// Settings file passed to `agy --settings`, layered over the user's own for one
-    /// session.
+    /// Settings file for `agy --settings`. Override `title` for one session.
     pub agy_settings: PathBuf,
     /// Store the executable path returned by the allocation-time probe; use
     /// `None` when it finds no usable executable.
@@ -357,9 +356,9 @@ fn capture_id(v: &jzon::JsonValue, key: &str) -> Option<String> {
     is_uuid(id).then(|| id.to_string())
 }
 
-/// Write `contents` to `<capture>.<pid>.tmp` beside the capture file and rename it over the
-/// destination to prevent reads of a partial slot. Remove the temporary file if either step
-/// fails.
+/// Write `contents` to `<capture>.<pid>.tmp` beside the capture file, then rename it over
+/// the destination so readers never see a partial write. On either error, try to remove
+/// the temporary file.
 fn replace_slot(capture: &Path, contents: &str) -> io::Result<()> {
     let mut tmp = capture.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));

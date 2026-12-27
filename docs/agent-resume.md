@@ -13,16 +13,20 @@ There are no settings for managed launches. To supply flags, type a literal comm
 
 ## Workflow
 
-1. Press `n`, or `@` to pick a directory first, then `Tab` for the Agent page. Choose among the supported agents found on the launch `PATH`: `claude`, `codex`, `grok`, `omp`, `agy`. Select one and press `Enter`.
-2. Work in it. Press `Enter` to attach; press `Ctrl-\` to return to the dashboard. Depending on the agent, `fleetcom` pins an ID at launch, reads one from a hook, notifier, extension, title command, or matching live registry record, or does both.
-3. Press `w`, enter a session name, and press `Enter` to save the task as a managed entry with the agent word and current session ID; see [Sessions](sessions.md#format).
-4. Run `fleetcom <session>`, or press `o` in the dashboard, to start new processes from the recipe. For managed entries, the agents are relaunched with the stored resume IDs.
+1. Press `n`, or use `@` to pick a directory first. Press `Tab` for the Agent page. Select an agent on your launch `PATH` (`claude`, `codex`, `grok`, `omp`, or `agy`) and press `Enter` to launch it.
+2. Press `Enter` to attach and `Ctrl-\` to return to the dashboard. Depending on the agent, we pin an ID at launch, capture one during the session, or do both. For capture, we use a hook, notifier, extension, title command, or matching live registry record.
+3. Press `w`, enter a session name, and press `Enter` to save the agent name and current session ID in a [managed entry](sessions.md#format).
+4. Run `fleetcom <session>` or press `o` in the dashboard to launch new processes from the recipe and resume managed conversations by ID.
 
-Press `r` on a finished managed task to rerun it with its best-known ID: capture, registry, then launch ID. A registry record is still eligible after exit if present. Without any ID (an `omp` saved before its first turn, an `agy` saved before its first prompt, or a `codex` whose notifier could not be chained), you start a fresh conversation on rerun or reload. The task's ID, tag, group, and name are preserved.
+Press `r` on a finished managed task to rerun it with the same task ID, tag, group, and name. To resume the conversation, we check the capture file first, then the registry, then the launch ID. We can still use a matching registry record after exit if we find one.
+
+Without a conversation ID, you start fresh on rerun or reload. For example, you won't have an ID if you save a new `omp` task before the first turn or a new `agy` task before the first prompt. In `codex`, we may have no ID if we cannot chain the configured notifier.
 
 ## Process identity
 
-A managed agent is the task leader because its binary is executed directly, without a shell. `fleetcom` validates Claude capture and registry records, and agy captures, against that leader PID. This works regardless of your login shell, including csh and tcsh, under which the shell would remain the leader when using `$SHELL -c`. For a shebang script, the interpreter runs in the same process, which preserves the PID. For a wrapper that starts the real binary as a child, the wrapper is the leader instead, just as with a resident shell.
+For managed launches, we execute the agent directly so we can check Claude captures, Claude registry records, and agy captures against the task leader's PID. With `$SHELL -c` and a login shell such as csh or tcsh, we'd get the shell's PID instead.
+
+With a shebang script, we keep the same PID because we run the interpreter in the same process. If you use a wrapper to start the agent as a child process, we get the wrapper's PID instead.
 
 Managed agents are launched with the connected client's environment, sent at connect and reconnect. That environment was captured after sourcing the client's shell startup files. To apply a dotfile edit, start a client from a new shell. On rerun, the current launch context is used.
 
@@ -35,7 +39,7 @@ In those probes, no environment additions from an intermediate shell were lost.
 
 ## Capture state and isolation
 
-The agent, not the supervisor, loads hooks, notifiers, extension modules, and title commands, so they need stable paths. `fleetcom` installs these assets once per runtime root. An explicit `FLEETCOM_RUNTIME_DIR` is used as the root, resolved against the daemon's working directory when relative; otherwise, the platform runtime or cache directory is used, partitioned by session directory.
+We install hooks, notifiers, extension modules, and title commands once per runtime root. Since you can launch an agent in a different directory, we pass absolute paths to these assets. If you set `FLEETCOM_RUNTIME_DIR` to a relative path, we resolve it against the daemon's working directory. Without an override, we use the platform runtime or cache directory, partitioned by session directory.
 
 For each supervisor installation, `fleetcom` creates a private mode-`0700` `<root>/<pid>-<nonce>` namespace with:
 
@@ -296,81 +300,85 @@ The module writes each report to a temporary file beside the capture file, then 
 
 #### Launch
 
-You cannot choose an agy ID at launch. `fleetcom` adds these arguments for managed launches, after `--resume <uuid>` when resuming:
+You cannot pin an ID for a new agy conversation. For a managed launch, we pass the following arguments. To resume a conversation, we prepend `--resume <uuid>`.
 
 ```text
 --no-server --settings <namespace>/agy-settings.json
 ```
 
-One key, `title`, is layered over your settings for the launched session alone; your settings file is not modified. When the `fleetcom` binary is unusable, `fleetcom` omits the settings overlay; see [Unusable binary](#unusable-binary).
+We override only `title` for this session and leave your settings file untouched. Without a [usable `fleetcom` binary](#unusable-binary), we omit `--settings` and its argument.
 
 #### Shared server
 
-`fleetcom` passes `--no-server` to keep the conversation in the task's process. Without that flag, the launch can be attached to agy's shared background server through a saved agy setting, and a turn can still be running there after the task is killed. `fleetcom` includes `--no-server` on every managed launch, even without capture.
+With `sharedServer` or `agentViewOnStart` enabled in your agy settings, you can connect to a shared background server. If you kill the task mid-turn, you can leave work running on that server. To keep the conversation in the task's process, we pass `--no-server` on every managed launch, even without capture.
 
 #### Title command
 
-On each state change, agy runs the command under `title` through `sh -c`, with the session state as JSON on stdin:
+For each state change, we use the `title` setting to run the following command through `sh -c` with the session state as JSON on stdin.
 
 ```text
 exec >/dev/null 2>&1; "$FLEETCOM_BINARY" --agy-state-v1 "$PPID"; exit 0
 ```
 
-- `$PPID` is the PID of the agy process.
-- All output is discarded, because any text on stdout would be displayed as the terminal title.
-- The exit status is always 0, even for a refused state or a missing binary. States without an ID are refused routinely, and `fleetcom` assumes that agy disables a title command after repeated failures.
+- Pass the shell's `$PPID` to identify the agy process.
+- Discard stdout and stderr. Otherwise, you'd see any text from stdout in the terminal title.
+- Exit 0 even on a rejected state or a missing binary. We routinely reject states without an ID. After 30 consecutive failures in a `statusLine` command, you lose that command for the rest of the session. We assume the same limit for `title`.
 
 #### State validation
 
-Each state is validated through `--agy-state-v1 <pid>`, an internal mode of the daemon's binary:
+In `--agy-state-v1 <pid>`, an internal mode of the daemon's executable, we validate each state before writing anything.
 
 1. Require a capture path in `FLEETCOM_CAPTURE_FILE`.
 2. Accept only a positive decimal PID.
-3. Read the state from stdin, and accept only UTF-8 JSON of at most 1 MiB.
+3. Accept at most 1 MiB of UTF-8 JSON from stdin. Read one extra byte to detect oversized input.
 4. Accept only a strict UUID in `conversation_id`.
 
-On acceptance, the PID and ID are written to `<capture>.<pid>.tmp` beside the capture file, then renamed over `FLEETCOM_CAPTURE_FILE`, so a partial file is never read. On refusal, the slot is preserved and nothing is written. Nothing is printed in this mode, and its informational exit status is ignored in the title command.
+After validation, we write the agy PID and conversation ID to `<capture>.<pid>.tmp` beside the capture file. We use the validator's PID in the temporary file name. We then rename the file over `FLEETCOM_CAPTURE_FILE` atomically so we never read a partial write. On rejection, we leave the previous capture untouched.
+
+We print nothing in this mode and ignore the validator's exit status in the title command.
 
 #### Slot format
 
-The v1 slot format is fixed: the PID of the agy process, a newline, and exactly one bare UUID, with no trailing newline:
+In v1, write the agy PID in decimal, a newline, and exactly one bare UUID. Omit the trailing newline.
 
 ```text
 <pid>
 <uuid>
 ```
 
-No other field of the state is written, because the account email, quota, and working directory are in the same JSON. On read, `fleetcom` accepts the ID only when the PID is the task leader's and the rest is a valid UUID, without trimming. It rejects captures from any other process and falls back to the launch ID, or to no ID if none is known.
+We discard the rest of the JSON to avoid storing your account email, quota, and working directory. On read, we check the first line against the task leader's PID and validate the remaining bytes as a UUID without trimming whitespace. If we cannot verify both, we fall back to the launch ID or start fresh without one.
 
 #### When an ID is available
 
-- For a fresh `agy` task, no ID is captured before the first prompt. If you save before then, no ID is stored, so you start fresh on reload.
-- After `/new`, `/fork`, `/resume`, or a switch in Agent View, the new ID is captured without a turn.
-- For a state with an empty ID, as during a switch in Agent View, the previous ID stays in use until the next valid one is reported.
-- Any captured ID counts as a conversation, even before a turn: `fleetcom` resumes it when you [upgrade](commands.md#upgrading-agents) the agent.
+- If you save a fresh `agy` task before your first prompt, you save it without an ID and start fresh on reload.
+- After `/new`, `/fork`, `/resume`, or a switch in Agent View, you can save the new ID without starting a turn.
+- During a switch in Agent View, we may receive an empty ID. We keep the previous ID until we receive another valid one.
+- When you [upgrade](commands.md#upgrading-agents) the agent, we resume any conversation for which we captured an ID, even before the first turn.
 
 #### Unusable binary
 
-As for [`codex`](#validator-binary), `fleetcom` sets `FLEETCOM_BINARY` to the daemon's executable and, at each `agy` spawn, probes it for an existing regular file with an execute bit. If the binary fails that check, `fleetcom` launches with only `--no-server`, after `--resume <uuid>` when resuming, and no capture. Any `title` command in your own agy settings is left in place. The reason is reported on the status line: `agy capture unavailable: fleetcom binary replaced; restart the daemon`.
+As with [`codex`](#validator-binary), we check the path to the daemon's executable before each launch. If we find a regular file with an execute bit, we set `FLEETCOM_BINARY` to that path.
+
+Otherwise, we skip capture and leave your `title` command in place. We pass only `--no-server` on a fresh launch and `--resume <uuid> --no-server` on resume. On the status line, you'll see `agy capture unavailable: fleetcom binary replaced; restart the daemon`.
 
 #### Limits
 
-- Status and ID are those of the conversation on screen in Agent View. Another conversation still working behind it is not shown, and can be interrupted when you upgrade with `U`.
-- A `title` command in your own agy settings is replaced in managed sessions.
-- Capture depends on the title command: after `/title off` inside a session, no new ID is captured, and the last captured ID is kept.
+- In Agent View, we capture the ID and report the status of the selected conversation only. You can interrupt work in another conversation by pressing `U` to upgrade.
+- During a managed session with capture enabled, you cannot use your own `title` command.
+- If you run `/title off`, we stop capturing new IDs and keep the last ID we captured.
 
 #### Live validation: 2026-12-27, agy 1.6.4 on macOS
 
-- We observed the title command on each state change, with the task leader's PID as its parent PID.
+- We observed the title command on each state change. We found the task leader's PID in the shell's `$PPID`.
 - We found no overlay settings in the user's settings file, even after changing another setting during the session.
 - We received no ID before the first prompt.
 - After `/new`, `/fork`, `/resume`, and a switch in Agent View, we received the new ID without a turn. During an Agent View switch, we received an empty ID first.
-- With `--resume <id>`, we restored a conversation, one we had never prompted, and one terminated with `SIGTERM` mid-turn, each with its ID unchanged.
-- For an unknown ID, we received a "not found" warning, and agy opened an empty session instead of exiting.
-- For an ID already open in another process, we received an "already open" warning, and agy opened the conversation under the same ID.
-- For a background shell command and for a sub-agent, `working` was reported until each finished.
-- With another conversation still working behind the one on screen in Agent View, `idle` was reported.
-- We confirmed acceptance of `--no-server` after `--resume <id>`.
+- With `--resume <id>`, we reopened a conversation under its original ID. We also resumed one we had never prompted and one we had terminated with `SIGTERM` mid-turn, both under their original IDs.
+- With an unknown ID, we received a "not found" warning and landed in an empty session without exiting.
+- With an ID already open in another process, we received an "already open" warning and reopened the conversation under the same ID.
+- We saw `working` for the duration of a background shell command and for the duration of a sub-agent's work.
+- In Agent View, we saw `idle` for the selected conversation even with a turn in progress in another conversation.
+- We successfully passed `--no-server` after `--resume <id>`.
 - Through `fleetcom`, we saved a managed task, upgraded it with `U`, and reran it after `X`, each time under the same ID.
 - We did not test `/title off`.
 
@@ -413,7 +421,7 @@ Implement `Harness` in [`src/harness/mod.rs`](../src/harness/mod.rs) for each to
 - `live_session_id`: read the ID published on disk for a live session. Return `None` by default when no registry is available.
 - `resolve_home`: resolve the configuration needed by instrumentation, capture parsing, or the live registry. Return `None` by default.
 
-The supervisor passes the launch environment to `resolve_home`. For Claude and Codex, the explicit override is read first, then `$HOME` plus the tool's dot directory. With neither supplied, the supervisor's platform home is used. The resolved path is stored with the task and used for Claude registry reads and Codex rollout lookups after reconnect, which preserves the launch-time home. For Grok, omp, and agy, no home resolution is required; the environment is passed to the child unchanged.
+Pass the launch environment to `resolve_home`. For Claude and Codex, check the explicit override first, then the tool's dot directory under `$HOME`. Without either, use the supervisor's platform home. Store the resolved path with the task so you can still look up Claude registry records and Codex rollouts under the launch-time home after a reconnect. For Grok, omp, and agy, skip home resolution and pass the environment through unchanged.
 
 ## Environment variables
 
@@ -422,6 +430,6 @@ The supervisor passes the launch environment to `resolve_home`. For Claude and C
 | `FLEETCOM_RUNTIME_DIR` | Explicit capture-asset root as well as the daemon runtime override. |
 | `FLEETCOM_CAPTURE_FILE` | Per-run capture file used by the injected hook, notifier, extension module, or title command. |
 | `FLEETCOM_NOTIFY_CHAIN` | Newline-joined argv for the configured Codex notifier; empty when none is active. |
-| `FLEETCOM_BINARY` | Daemon executable used for `--codex-notify-v1` validation by the injected notifier and `--agy-state-v1` validation by the injected title command; absent when the path is unusable. |
+| `FLEETCOM_BINARY` | Path to the daemon executable for validation through `--codex-notify-v1` in the notifier or `--agy-state-v1` in the title command. Omit this override without a usable executable. |
 | `CLAUDE_CONFIG_DIR` | Claude home holding the `sessions/<pid>.json` registry; defaults to `$HOME/.claude`. |
 | `CODEX_HOME` | Codex home holding `config.toml` for notify routing and the `sessions/` rollouts; defaults to `$HOME/.codex`. |

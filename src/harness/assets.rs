@@ -39,17 +39,14 @@
 //!   sub-agents share the handlers and their IDs are not resumable, and only
 //!   when `sessionFile` exists on disk. Skip unset or empty capture paths and
 //!   ignore all errors.
-//! - `agy`: layer one key over the user's settings for this session alone
-//!   through `--settings <agy-settings.json>`. With `title`, run a command
-//!   through `sh -c` on each state change, with the session state as JSON on
-//!   stdin. In that command, run
-//!   `"$FLEETCOM_BINARY" --agy-state-v1 "$PPID"`, discard all output, and exit
-//!   0 regardless of its status. Validate at arrival: atomically replace the
-//!   capture file with `<pid>\n<uuid>` for a strict conversation ID. Write
-//!   nothing otherwise, to preserve an accepted ID when the state has none.
-//!   Keep the v1 slot format fixed: no trailing newline, and no other field of
-//!   the state, since the account email is among them. Accept only the task
-//!   leader's PID when reading the slot.
+//! - `agy`: override only `title` for this session through
+//!   `--settings <agy-settings.json>`. On each state change, run
+//!   `"$FLEETCOM_BINARY" --agy-state-v1 "$PPID"` through `sh -c` with the session JSON
+//!   on stdin. Discard all output and exit 0 regardless of the validator's exit
+//!   status. For a valid conversation UUID,
+//!   atomically replace the capture file with `<pid>\n<uuid>`. Otherwise, keep the
+//!   previous capture. In v1, omit the trailing newline and all other fields, including
+//!   the account email. On read, require the task leader's PID.
 
 use std::{
     fs, io,
@@ -184,20 +181,19 @@ fn claude_settings_json() -> String {
     .dump()
 }
 
-/// Run by agy through `sh -c` on each state change, with the state on stdin.
+/// Run through `sh -c` on each state change with the session JSON on stdin.
 ///
-/// Discard all output, including the shell's own diagnostics for a missing binary. Any
-/// text on stdout would become the terminal title; with none, agy emits no title.
+/// Discard stdout and stderr, including diagnostics for a missing executable.
+/// Otherwise, the user would see any text on stdout in the terminal title.
 ///
-/// Exit 0 even when the binary is missing, refuses the state, or is an older release
-/// without the flag. Per agy's documentation, the sibling `statusLine` command is disabled
-/// for the rest of the session after 30 consecutive failures. Assume the same limit here:
-/// states without an ID are refused routinely.
+/// Exit 0 even on a missing executable, an older release without the flag, or a rejected
+/// state. We routinely reject states without an ID. According to the agy documentation,
+/// after 30 consecutive failures we lose `statusLine` for the rest of the session. Assume
+/// the same limit for `title`.
 const AGY_TITLE_COMMAND: &str =
     r#"exec >/dev/null 2>&1; "$FLEETCOM_BINARY" --agy-state-v1 "$PPID"; exit 0"#;
 
-/// Build the `agy` settings overlay: the `title` capture command alone. State `enabled`
-/// explicitly because the user may have saved `"enabled": false` for this key.
+/// Override only `title`. Enable it explicitly in case the user saved `"enabled": false`.
 fn agy_settings_json() -> String {
     jzon::object! {
         "title": {
@@ -266,11 +262,10 @@ pub struct CaptureAssets {
 }
 
 impl CaptureAssets {
-    /// Create `root` and a private `<root>/<pid>-<nonce>` namespace. The
-    /// namespace uses mode `0700`; its Claude settings, omp module, and agy
-    /// settings use `0600`, and its executable Codex notifier uses `0700`.
-    /// Dead-owner namespaces are reaped before the new namespace is created;
-    /// other root entries remain.
+    /// Create `root` and remove namespaces of dead processes before creating a private
+    /// `<root>/<pid>-<nonce>` namespace. Leave other entries alone. Use mode `0700` for
+    /// the namespace and the executable Codex notifier, and `0600` for the Claude and agy
+    /// settings and the omp module.
     pub fn install(root: &Path, pid: u32) -> io::Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -855,8 +850,8 @@ console.log(Object.keys(handlers).join(" "));
         assert_eq!(Claude.parse_capture(&written, Some(parent + 1)), None);
     }
 
-    /// Layer exactly one key over the user's settings, enabled explicitly. Name the binary
-    /// through its environment variable and embed no path.
+    /// Enable only the `title` override. Refer to the executable by environment variable
+    /// so we don't embed a path in the command.
     #[test]
     fn agy_settings_hold_only_an_enabled_title_command() {
         let parsed = jzon::parse(&agy_settings_json()).expect("the overlay must be valid JSON");
@@ -872,9 +867,9 @@ console.log(Object.keys(handlers).join(" "));
         );
     }
 
-    /// Run the title command from the settings file as agy does: `/bin/sh -c` with the state
-    /// on stdin. Pass the parent PID and the state to the binary unchanged. Print nothing
-    /// and exit 0 when the binary prints and fails, and when it is missing, empty, or unset.
+    /// Run the configured title command through `/bin/sh -c` with the session JSON on
+    /// stdin. Forward the parent PID and state unchanged. Expect no output and exit 0
+    /// even on a validator error, a missing executable, or an empty or unset path.
     #[test]
     fn title_command_from_settings_forwards_the_state_silently_and_succeeds() {
         let root = temp("assets_agy_title");
@@ -900,8 +895,8 @@ console.log(Object.keys(handlers).join(" "));
                 None => cmd.env_remove(BINARY_ENV),
             };
             let mut child = cmd.spawn().unwrap();
-            // Without a binary, the shell can exit before the write; ignore that broken
-            // pipe. The forwarded copy is compared below.
+            // Ignore a broken pipe if we lose the reader before writing to stdin. Check
+            // the forwarded bytes separately with a working executable.
             let _ = child.stdin.take().unwrap().write_all(state.as_bytes());
             let out = child.wait_with_output().unwrap();
             assert_eq!(out.status.code(), Some(0), "{binary:?}: {out:?}");

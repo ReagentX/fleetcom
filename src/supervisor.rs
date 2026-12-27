@@ -1007,11 +1007,10 @@ impl Supervisor {
         env_get(&ctx.env, key).map(PathBuf::from)
     }
 
-    /// Resolve and install capture assets for the current launch context.
-    /// `FLEETCOM_RUNTIME_DIR` is used as the root, resolved against this process's
-    /// working directory when relative; otherwise the platform root is
-    /// partitioned by session directory. Assets are cached by canonical root,
-    /// and installation failure disables instrumentation for the spawn.
+    /// Install capture assets for the current launch context. Resolve a relative
+    /// `FLEETCOM_RUNTIME_DIR` against this process's working directory. Without an
+    /// override, partition the platform root by session directory. Cache assets by
+    /// canonical root. Return `None` on failure so we can refuse the managed launch.
     fn ensure_capture_assets(&mut self) -> Option<&assets::CaptureAssets> {
         let root = self.launch_env_path(FLEETCOM_RUNTIME_DIR).or_else(|| {
             assets::runtime_root().map(|base| {
@@ -1022,8 +1021,8 @@ impl Supervisor {
                 base.join(fnv1a_hex(key.as_encoded_bytes()))
             })
         })?;
-        // Agents open these paths from the task's directory, so a relative one would be
-        // looked up there: claude and agy exit when the settings file is missing.
+        // Resolve paths here because we launch agents in the task's directory.
+        // With Claude and agy, we get an immediate exit on a missing settings file.
         let root = std::path::absolute(root).ok()?;
         if let Ok(key) = std::fs::canonicalize(&root)
             && self.capture.contains_key(&key)

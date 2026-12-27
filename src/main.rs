@@ -86,9 +86,8 @@ Usage:
                                      fleetcom starts it automatically)
   fleetcom --codex-notify-v1 <json>  record a codex turn (internal; the
                                      injected notify script runs it)
-  fleetcom --agy-state-v1 <pid>      record an agy conversation from stdin
-                                     (internal; the injected title command
-                                     runs it)
+  fleetcom --agy-state-v1 <pid>      record an agy conversation ID from stdin
+                                     (internal, for the injected title command)
 
 Options:
   -h, --help            print this help
@@ -109,8 +108,8 @@ enum Invocation {
     /// `--codex-notify-v1 <payload>`: validate one notification JSON from the injected
     /// codex notify script.
     CodexNotify(String),
-    /// `--agy-state-v1 <pid>`: validate one session state JSON on stdin from the injected
-    /// agy title command, run by the agy process `pid`.
+    /// For `--agy-state-v1 <pid>`, validate the session JSON from stdin. Use the PID of
+    /// the agy process that invoked the title command.
     AgyState(String),
     Client {
         foreground: bool,
@@ -145,7 +144,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, String> {
                 notify = Some(v.clone());
             }
             "--agy-state-v1" => {
-                // Take the PID verbatim; reject anything but a positive decimal later.
+                // Defer validation of the positive decimal PID to `record_state`.
                 let v = it
                     .next()
                     .ok_or_else(|| "--agy-state-v1 requires a value".to_string())?;
@@ -240,8 +239,8 @@ fn run() -> io::Result<()> {
             }
             return Ok(());
         }
-        // Validate the agy state as above. Print nothing: agy would display any text on
-        // stdout as the terminal title.
+        // Validate the session JSON without printing anything. Otherwise, the user would
+        // see our stdout in the terminal title.
         Ok(Invocation::AgyState(pid)) => {
             if harness::record_state(&pid, io::stdin().lock(), &env_path).is_none() {
                 std::process::exit(1);

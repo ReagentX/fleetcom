@@ -1,8 +1,7 @@
-//! Test helpers shared by in-source modules: scratch directories, deadline
-//! polling, child processes and launch environments, stub executables (resident
-//! shells and fake notifiers), Codex rollout, Claude hook, and agy state fixtures, neutral
-//! `ScreenView` values, and row builders. Compile this module only under
-//! `#[cfg(test)]` in `main.rs` so these helpers stay out of builds.
+//! Test helpers for scratch directories, deadline polling, child processes, launch
+//! environments, stub executables (resident shells and fake notifiers), neutral
+//! `ScreenView` values, and row builders. Use the fixtures for Codex rollouts, Claude
+//! hooks, and agy session states. Compile only under `#[cfg(test)]` in `main.rs`.
 
 use std::{
     ffi::OsString,
@@ -265,8 +264,8 @@ pub fn hook_json(id: &str, source: &str) -> String {
     )
 }
 
-/// Build the session state agy passes to its `title` command, on conversation `id`: the ID
-/// under both keys, beside account fields that must never be stored.
+/// Build the JSON for agy's `title` command. Include `id` under both session keys and add
+/// account fields so we can check that we never store them.
 pub fn agy_state(id: &str) -> String {
     format!(
         r#"{{"conversation_id":"{id}","session_id":"{id}","email":"someone@example.com","cwd":"/w","quota":{{"remaining":0.5}}}}"#

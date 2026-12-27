@@ -301,10 +301,10 @@ impl Task {
         self.resume_id.clone()
     }
 
-    /// Whether we know of a conversation in the current run. Check whether we launched
-    /// it to resume one or observed a turn (see [`Process::has_conversation`]). Also
-    /// check the capture because the user can open an existing conversation with
-    /// `/resume` in Claude, Omp, or agy before running a turn.
+    /// Check for a conversation in the current run. In addition to a resume at launch or
+    /// an observed turn (see [`Process::has_conversation`]), check the capture file. The
+    /// user can open a conversation with `/resume` in Claude, omp, or agy before running
+    /// a turn.
     pub fn has_conversation(&self) -> bool {
         let Some(p) = &self.process else {
             return false;

@@ -81,11 +81,10 @@ pub trait SummaryAdapter: Sync {
 ///    adapter recognizes and normalizes it
 /// 5. primary screen: the live floor
 ///
-/// Classify tiers 1 and 2 as Anchor. Use reported status for activity. For a
-/// state without text of its own, use the reported title; without a title, use
-/// the preview text resolved from tiers 2–5. Prefer the text of an adapter row
-/// for a turn in progress to the title: the current step is more specific than
-/// the name of the whole conversation.
+/// Classify tiers 1 and 2 as Anchor. Use the reported state for activity. Without text
+/// from [`status_text`], show the current step on screen if we recognize a turn in
+/// progress. Otherwise, use the reported conversation title or, without a title,
+/// the text from tiers 2–5.
 fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Preview {
     let rows = viewport(screen, adapter);
     let Some(status) = screen.program_status() else {
@@ -97,12 +96,12 @@ fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> P
         Some(text) => with_label(text),
         None => {
             let lower = screen_cascade(screen, adapter, &rows);
-            // Check the source too: `working` is also set for a window title
-            // with a spinner frame, and that is no adapter row.
+            // Check the source because we also set `working` for a spinner in a
+            // window title. Only prefer an actual status row to the reported title.
             let turn_row = lower.source == PreviewSource::Anchor && lower.working;
             match &status.title {
                 Some(title) if !turn_row => with_label(title.clone()),
-                // Keep the model label already included at the qualifying lower tier.
+                // Reuse the text and model label from the lower tier.
                 _ => lower.text,
             }
         }
@@ -117,12 +116,13 @@ fn cascade(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> P
     }
 }
 
-/// Return the reported state's own preview text and rule ID, or `None` for text
-/// when [`cascade`] must choose between the reported title and the screen.
-/// Always return `None` for `idle`, even with `msg`. Treat `done` as idle with
-/// optional message text: agents report it for different durations (until a
-/// keypress, until the next prompt, or only while unfocused), so do not assign
-/// it a separate activity state.
+/// Return the preview text and rule ID for the reported state. Return `None` for the text
+/// to select between the reported title and the screen in [`cascade`]. Always ignore
+/// `msg` for `idle`.
+///
+/// Treat `done` as idle with an optional message. We see `done` until a keypress, until
+/// the next prompt, or only while unfocused, depending on the agent. Don't assign it a
+/// separate activity state.
 fn status_text(status: &ProgramStatus) -> (Option<String>, &'static str) {
     let msg = status.msg.clone();
     match status.state {
@@ -156,15 +156,15 @@ fn labeled(label: Option<String>, text: String) -> String {
     }
 }
 
-/// The viewport rows for `adapter`, or none without one. Read them once per resolution
-/// and share them between its matchers: each read walks every grid cell under the
-/// emulator lock.
+/// Read the viewport once per resolution and share the rows across matchers. We visit
+/// every grid cell under the emulator lock on each read. Without an adapter, return an
+/// empty vector.
 fn viewport(screen: &impl ScreenFacts, adapter: Option<&dyn SummaryAdapter>) -> Vec<String> {
     adapter.map(|_| screen.live_rows()).unwrap_or_default()
 }
 
-/// Tiers 2–5 of [`cascade`]: the candidate from the screen alone. `rows` is the
-/// [`viewport`] for `adapter`.
+/// Resolve tiers 2–5 of [`cascade`] from the screen alone. Pass the rows from
+/// [`viewport`] for the same adapter.
 fn screen_cascade(
     screen: &impl ScreenFacts,
     adapter: Option<&dyn SummaryAdapter>,
@@ -791,10 +791,10 @@ mod tests {
         assert_eq!(text(State::Idle, Some("ignored")), "model-x · Working");
     }
 
-    /// Cross every reported state with title, `msg`, and adapter: none, one with
-    /// a turn-in-progress row, and one with a finished-turn row. Expect the title
-    /// only for `working`, `done` and `idle`, only without a usable `msg`, and
-    /// never over the turn-in-progress row. Expect no change to any other field.
+    /// Test every combination of state, title, and `msg` without an adapter, with a
+    /// working row, and with a finished turn. Expect the title only for `working`,
+    /// `done`, or `idle` without a usable message or working row. Check every other
+    /// preview field for changes.
     #[test]
     fn a_reported_title_fills_in_for_missing_text() {
         use Kind::{Auth, Permission, Question};
@@ -888,9 +888,8 @@ mod tests {
         }
     }
 
-    /// Read the viewport once per changed revision with an adapter, whichever tier supplies
-    /// the text, and never without one. Expect no read while the revision is unchanged, and
-    /// one at finalization.
+    /// With an adapter, expect one viewport read per changed revision, none on a repeated
+    /// revision, and one at finalization. Without an adapter, expect no reads.
     #[test]
     fn the_viewport_is_read_once_per_revision() {
         let row = |live| StubAdapter {
@@ -938,8 +937,8 @@ mod tests {
         }
     }
 
-    /// Prefer the reported title to every lower tier except a turn-in-progress
-    /// row, including a window title that is itself classified as working.
+    /// Prefer the reported title to everything except a working row. Keep the reported
+    /// title even for a window title with a spinner.
     #[test]
     fn a_reported_title_outranks_the_lower_tiers() {
         let text = |s: &mut FakeScreen, a: Option<&dyn SummaryAdapter>| {
@@ -971,8 +970,7 @@ mod tests {
             "retained primary title"
         );
 
-        // A stale menu row is no turn in progress, and neither is an
-        // unclassified rule.
+        // Never infer a turn in progress from a stale menu or an unclassified rule.
         for rule in ["claude:approval-menu", "stub:working"] {
             let adapter = StubAdapter {
                 live: Some(("row", rule)),
@@ -983,7 +981,7 @@ mod tests {
             assert_eq!(text(&mut s, Some(&adapter)), "Kite story", "{rule}");
         }
 
-        // Prefix the label even when no adapter row matched.
+        // Prefix the label even without a matching row.
         let label_only = StubAdapter {
             live: None,
             label: Some("model-x"),
@@ -993,9 +991,8 @@ mod tests {
         assert_eq!(text(&mut s, Some(&label_only)), "model-x · Kite story");
     }
 
-    /// Follow one agy session, typed by hand, through the emulator. Return to
-    /// the screen's text at the first record without a title: the user opened
-    /// a new conversation.
+    /// Replay a hand-written sequence of agy records. When the user opens an untitled
+    /// conversation, use screen text immediately.
     #[test]
     fn a_reported_title_ends_with_its_conversation() {
         let t0 = Instant::now();
@@ -1033,8 +1030,8 @@ mod tests {
         }
     }
 
-    /// Ignore the title of an id-scoped record once an id-less record has
-    /// arrived, whether or not that record had a title.
+    /// After receiving an id-less record, ignore titles on id-scoped records, even
+    /// without a title on the id-less record.
     #[test]
     fn a_child_title_never_reaches_the_preview() {
         let title = B64.encode("Write a kite story");
@@ -1063,9 +1060,9 @@ mod tests {
         }
     }
 
-    /// claude, codex, grok and omp send no title on id-less records: under
-    /// `working`, `done` and `idle` without `msg`, expect exactly the text
-    /// resolved from the screen before any record.
+    /// For Claude, Codex, Grok, and omp, we see no title on id-less records. For
+    /// `working`, `done`, and `idle` without `msg`, expect the same text as before the
+    /// report.
     #[test]
     fn untitled_agents_keep_the_screen_text() {
         let agents: [(&str, &dyn SummaryAdapter, [&[u8]; 2]); 4] = [
@@ -1136,9 +1133,9 @@ mod tests {
         }
     }
 
-    /// Combine agy's screens with its records. Prefer the status row to the title, and
-    /// the title to the program's name, which is used only without either. No status
-    /// row is painted while a reply streams: expect the title then, still as working.
+    /// Combine agy screens with OSC 7501 records. Prefer the status row, then the title,
+    /// then the program name. While streaming a reply, expect the title and `working`
+    /// even without a status row.
     #[test]
     fn agy_screens_combine_with_its_records() {
         let working = &include_bytes!("../tests/corpus/preview_agy_working.bin")[..];
