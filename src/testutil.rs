@@ -1,6 +1,6 @@
 //! Test helpers shared by in-source modules: scratch directories, deadline
 //! polling, child processes and launch environments, stub executables (resident
-//! shells and fake notifiers), Codex rollout and Claude hook fixtures, neutral
+//! shells and fake notifiers), Codex rollout, Claude hook, and agy state fixtures, neutral
 //! `ScreenView` values, and row builders. Compile this module only under
 //! `#[cfg(test)]` in `main.rs` so these helpers stay out of builds.
 
@@ -262,6 +262,14 @@ pub fn install_codex_root(home: &Path, thread: &str) -> PathBuf {
 pub fn hook_json(id: &str, source: &str) -> String {
     format!(
         r#"{{"session_id":"{id}","transcript_path":"/t/x.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"{source}"}}"#
+    )
+}
+
+/// Build the session state agy passes to its `title` command, on conversation `id`: the ID
+/// under both keys, beside account fields that must never be stored.
+pub fn agy_state(id: &str) -> String {
+    format!(
+        r#"{{"conversation_id":"{id}","session_id":"{id}","email":"someone@example.com","cwd":"/w","quota":{{"remaining":0.5}}}}"#
     )
 }
 

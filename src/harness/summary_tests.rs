@@ -78,6 +78,7 @@ fn select_matches_first_word_basenames_only() {
         "/usr/local/bin/claude --resume abc",
         "codex resume 'not-checked-here'",
         "grok",
+        "agy",
     ] {
         assert!(select(cmd).is_some(), "{cmd:?} must select an adapter");
     }
@@ -94,7 +95,7 @@ fn select_routes_to_the_matching_adapter() {
     // adapters.
     assert_eq!(
         crate::harness::AGENTS.len(),
-        4,
+        5,
         "route the new adapter's screen here"
     );
     let claude = claude_screen(&["✻ Hashing… (6s · ↓ 87 tokens)"]);
@@ -137,6 +138,17 @@ fn select_routes_to_the_matching_adapter() {
             RuleState::Working
         ))
     );
+    // agy routes to an adapter without matchers: its 1.6.4 working screen anchors nothing.
+    let agy = select("agy").unwrap();
+    let rule = "─".repeat(120);
+    let working = rs(&[
+        "⣷ Running command...",
+        &rule,
+        ">",
+        &rule,
+        "esc to cancel                                        auto · Gemini Helium · low",
+    ]);
+    assert_eq!(agy.live_preview(&working), None);
 }
 
 /// Preserve the spinner phrase and omit the elapsed/token parenthetical. Do not
@@ -1861,6 +1873,10 @@ fn corpus_positive_states_resolve_exactly() {
     // every registered harness, in whichever tier carries its state.
     for a in crate::harness::AGENTS {
         let program = a.harness.shape().0;
+        // The agy adapter matches nothing yet: remove this skip with its first fixture.
+        if program == "agy" {
+            continue;
+        }
         let prefix = format!("preview_{program}_");
         assert!(
             cases.iter().any(|Case(name, ..)| name.starts_with(&prefix))

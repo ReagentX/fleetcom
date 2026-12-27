@@ -953,6 +953,18 @@ impl SummaryAdapter for OmpSummary {
     }
 }
 
+// ------------------------------------------------------------------- agy --
+
+/// agy adapter without matchers: no agy status is extracted from the screen or title.
+pub struct AgySummary;
+
+impl SummaryAdapter for AgySummary {
+    /// Return `None`: no agy screen shape is matched.
+    fn live_preview(&self, _rows: &[String]) -> Option<(String, &'static str)> {
+        None
+    }
+}
+
 #[cfg(test)]
 #[path = "summary_tests.rs"]
 mod tests;

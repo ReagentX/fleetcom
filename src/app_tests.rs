@@ -3680,12 +3680,12 @@ fn agent_page_paints_the_rows_and_highlights_the_first_match() {
 fn agent_page_no_match_names_the_missing_agents() {
     let (mut app, _) = App::with_agents(&["claude", "codex"]);
     app.cols = 80;
-    assert_eq!(app.missing_agents(), ["grok", "omp"]);
+    assert_eq!(app.missing_agents(), ["grok", "omp", "agy"]);
     app.open_agent_page();
     app.type_spawn("zz");
     let frame = painted(&mut app);
     assert!(
-        frame.contains("(no installed agent matches · grok, omp not found on this host)"),
+        frame.contains("(no installed agent matches · grok, omp, agy not found on this host)"),
         "{frame:?}"
     );
     assert!(!frame.contains("▸ claude"), "{frame:?}");

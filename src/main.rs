@@ -86,6 +86,9 @@ Usage:
                                      fleetcom starts it automatically)
   fleetcom --codex-notify-v1 <json>  record a codex turn (internal; the
                                      injected notify script runs it)
+  fleetcom --agy-state-v1 <pid>      record an agy conversation from stdin
+                                     (internal; the injected title command
+                                     runs it)
 
 Options:
   -h, --help            print this help
@@ -106,6 +109,9 @@ enum Invocation {
     /// `--codex-notify-v1 <payload>`: validate one notification JSON from the injected
     /// codex notify script.
     CodexNotify(String),
+    /// `--agy-state-v1 <pid>`: validate one session state JSON on stdin from the injected
+    /// agy title command, run by the agy process `pid`.
+    AgyState(String),
     Client {
         foreground: bool,
         session: Option<String>,
@@ -122,6 +128,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, String> {
     let mut session: Option<String> = None;
     let mut scrollback: Option<usize> = None;
     let mut notify: Option<String> = None;
+    let mut state: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -136,6 +143,13 @@ fn parse_args(args: &[String]) -> Result<Invocation, String> {
                     .next()
                     .ok_or_else(|| "--codex-notify-v1 requires a value".to_string())?;
                 notify = Some(v.clone());
+            }
+            "--agy-state-v1" => {
+                // Take the PID verbatim; reject anything but a positive decimal later.
+                let v = it
+                    .next()
+                    .ok_or_else(|| "--agy-state-v1 requires a value".to_string())?;
+                state = Some(v.clone());
             }
             "--foreground" => foreground = true,
             "--scrollback" => {
@@ -158,21 +172,24 @@ fn parse_args(args: &[String]) -> Result<Invocation, String> {
             }
         }
     }
-    if daemon
-        && (kill || notify.is_some() || foreground || session.is_some() || scrollback.is_some())
-    {
+    let client = foreground || session.is_some() || scrollback.is_some();
+    if daemon && (kill || notify.is_some() || state.is_some() || client) {
         return Err("--daemon takes no other arguments".to_string());
     }
-    if kill && (notify.is_some() || foreground || session.is_some() || scrollback.is_some()) {
+    if kill && (notify.is_some() || state.is_some() || client) {
         return Err("--kill takes no other arguments".to_string());
     }
-    if notify.is_some() && (foreground || session.is_some() || scrollback.is_some()) {
+    if notify.is_some() && (state.is_some() || client) {
         return Err("--codex-notify-v1 takes no other arguments".to_string());
     }
-    match (daemon, kill, notify) {
-        (true, _, _) => Ok(Invocation::Daemon),
-        (_, true, _) => Ok(Invocation::Kill),
-        (_, _, Some(payload)) => Ok(Invocation::CodexNotify(payload)),
+    if state.is_some() && client {
+        return Err("--agy-state-v1 takes no other arguments".to_string());
+    }
+    match (daemon, kill, notify, state) {
+        (true, ..) => Ok(Invocation::Daemon),
+        (_, true, ..) => Ok(Invocation::Kill),
+        (_, _, Some(payload), _) => Ok(Invocation::CodexNotify(payload)),
+        (.., Some(pid)) => Ok(Invocation::AgyState(pid)),
         _ => Ok(Invocation::Client {
             foreground,
             session,
@@ -184,6 +201,11 @@ fn parse_args(args: &[String]) -> Result<Invocation, String> {
 /// Format a fatal error with the program prefix and its `Display` form.
 fn error_line(e: impl std::fmt::Display) -> String {
     format!("fleetcom: {e}")
+}
+
+/// Read a path from this process's environment for the internal capture modes.
+fn env_path(key: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(key).map(Into::into)
 }
 
 fn main() {
@@ -213,8 +235,15 @@ fn run() -> io::Result<()> {
         // Validate the codex notification without terminal setup or output. Exit 1 on
         // refusal; the calling script ignores this informational status.
         Ok(Invocation::CodexNotify(payload)) => {
-            let env = |key: &str| std::env::var_os(key).map(std::path::PathBuf::from);
-            if harness::record_arrival(&payload, &env).is_none() {
+            if harness::record_arrival(&payload, &env_path).is_none() {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        // Validate the agy state as above. Print nothing: agy would display any text on
+        // stdout as the terminal title.
+        Ok(Invocation::AgyState(pid)) => {
+            if harness::record_state(&pid, io::stdin().lock(), &env_path).is_none() {
                 std::process::exit(1);
             }
             return Ok(());
@@ -445,6 +474,10 @@ mod tests {
                 r#"{"type":"agent-turn-complete"}"#.into()
             ))
         );
+        assert_eq!(
+            parse(&["--agy-state-v1", "4242"]),
+            Ok(Invocation::AgyState("4242".into()))
+        );
         assert_eq!(parse(&["-h"]), Ok(Invocation::Help));
         assert_eq!(parse(&["--help"]), Ok(Invocation::Help));
         assert_eq!(parse(&["-V"]), Ok(Invocation::Version));
@@ -495,6 +528,37 @@ mod tests {
         assert!(parse(&["--scrollback", "5", "--codex-notify-v1", "{}"]).is_err());
         assert_eq!(
             parse(&["--help", "--codex-notify-v1", "{}"]),
+            Ok(Invocation::Help)
+        );
+    }
+
+    /// Accept only the PID. Reject a missing value, another mode, a session name, or a
+    /// client flag, in either argument order.
+    #[test]
+    fn agy_state_mode_takes_only_its_pid() {
+        assert!(parse(&["--agy-state-v1"]).is_err());
+        for other in ["--daemon", "--kill", "--foreground", "work"] {
+            assert!(
+                parse(&["--agy-state-v1", "4242", other]).is_err(),
+                "{other}"
+            );
+            assert!(
+                parse(&[other, "--agy-state-v1", "4242"]).is_err(),
+                "{other}"
+            );
+        }
+        for other in [["--scrollback", "5"], ["--codex-notify-v1", "{}"]] {
+            assert!(
+                parse(&["--agy-state-v1", "4242", other[0], other[1]]).is_err(),
+                "{other:?}"
+            );
+            assert!(
+                parse(&[other[0], other[1], "--agy-state-v1", "4242"]).is_err(),
+                "{other:?}"
+            );
+        }
+        assert_eq!(
+            parse(&["--help", "--agy-state-v1", "4242"]),
             Ok(Invocation::Help)
         );
     }

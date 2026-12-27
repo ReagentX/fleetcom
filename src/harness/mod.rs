@@ -13,6 +13,7 @@
 //! `resume` field in a session file. Return only IDs accepted by [`is_uuid`]; return `None`
 //! for free text, paths, and malformed IDs. Use summary adapters only for display.
 
+mod agy;
 pub mod assets;
 mod claude;
 mod codex;
@@ -23,12 +24,13 @@ pub mod summary;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
+pub use agy::record_state;
 pub use codex::record_arrival;
 
 /// Environment variable naming the capture file used by injected assets.
@@ -39,10 +41,10 @@ pub const CAPTURE_ENV: &str = "FLEETCOM_CAPTURE_FILE";
 /// configured so inherited values cannot reach the capture script.
 pub const NOTIFY_CHAIN_ENV: &str = "FLEETCOM_NOTIFY_CHAIN";
 
-/// Environment variable for the fleetcom executable used by the injected `codex` notifier.
-/// Set it from the daemon's path on each launch so notifications are validated through
-/// `--codex-notify-v1` with the same binary used to install the script. When the path is
-/// unusable, omit the variable and skip validation.
+/// Environment variable for the fleetcom executable used by the injected `codex` notifier
+/// and `agy` title command. Set it from the daemon's path on each launch so reports are
+/// validated through `--codex-notify-v1` or `--agy-state-v1` with the same binary used to
+/// install the asset. When the path is unusable, omit the variable and the injection.
 pub const BINARY_ENV: &str = "FLEETCOM_BINARY";
 
 /// Launch, capture, and resume behavior for one agent CLI.
@@ -142,6 +144,10 @@ static AGENTS: &[Agent] = &[
     Agent {
         harness: &omp::Omp,
         summary: &summary::OmpSummary,
+    },
+    Agent {
+        harness: &agy::Agy,
+        summary: &summary::AgySummary,
     },
 ];
 
@@ -300,6 +306,9 @@ pub struct CapturePaths {
     /// Extension module loaded by `omp -e`, which appends to the user's own
     /// extensions rather than replacing them.
     pub omp_capture: PathBuf,
+    /// Settings file passed to `agy --settings`, layered over the user's own for one
+    /// session.
+    pub agy_settings: PathBuf,
     /// Store the executable path returned by the allocation-time probe; use
     /// `None` when it finds no usable executable.
     pub fleetcom_binary: Option<PathBuf>,
@@ -346,6 +355,20 @@ pub fn is_uuid(s: &str) -> bool {
 fn capture_id(v: &jzon::JsonValue, key: &str) -> Option<String> {
     let id = v[key].as_str()?;
     is_uuid(id).then(|| id.to_string())
+}
+
+/// Write `contents` to `<capture>.<pid>.tmp` beside the capture file and rename it over the
+/// destination to prevent reads of a partial slot. Remove the temporary file if either step
+/// fails.
+fn replace_slot(capture: &Path, contents: &str) -> io::Result<()> {
+    let mut tmp = capture.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let result = fs::write(&tmp, contents).and_then(|()| fs::rename(&tmp, capture));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Generate a v4 UUID from `/dev/urandom`. Return `None` on a read failure; launch
@@ -400,6 +423,7 @@ pub mod fixtures {
             claude_settings: PathBuf::from("/tmp/Application Support/fleetcom.json"),
             codex_notify: PathBuf::from("/tmp/Application Support/notify.sh"),
             omp_capture: PathBuf::from("/tmp/Application Support/omp-capture.js"),
+            agy_settings: PathBuf::from("/tmp/Application Support/agy-settings.json"),
             fleetcom_binary: Some(PathBuf::from("/tmp/Application Support/fleetcom")),
         }
     }
@@ -602,13 +626,16 @@ mod tests {
         for d in [&a, &b] {
             fs::create_dir_all(d).unwrap();
         }
-        for name in ["omp", "grok", "vim"] {
+        for name in ["agy", "omp", "grok", "vim"] {
             write_executable(&a.join(name), "");
         }
         write_executable(&b.join("claude"), "");
         let join = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
 
-        assert_eq!(installed(&join(&[&a, &b])), ["claude", "grok", "omp"]);
+        assert_eq!(
+            installed(&join(&[&a, &b])),
+            ["claude", "grok", "omp", "agy"]
+        );
         assert_eq!(installed(&join(&[&b])), ["claude"]);
         assert_eq!(installed(OsStr::new("")), Vec::<&str>::new());
     }
