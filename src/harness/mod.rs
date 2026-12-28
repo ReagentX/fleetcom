@@ -49,10 +49,10 @@ pub const BINARY_ENV: &str = "FLEETCOM_BINARY";
 
 /// Launch, capture, and resume behavior for one agent CLI.
 pub trait Harness: Sync {
-    /// Resolve the tool's configuration root from the launch environment. It serves the
-    /// overlay (codex's `config.toml` notify route), arrival validation (codex rollouts),
-    /// and the live registry (claude's `sessions/`). Return `None` when the tool reads no
-    /// configuration.
+    /// Resolve the configuration root from the launch environment. For Codex, use it
+    /// to read the notify route from `config.toml` and validate captures against
+    /// rollouts. For Claude, check `projects/` for transcripts and `sessions/` for
+    /// live registry records. Return `None` if we don't need a configuration directory.
     fn resolve_home(&self, _env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
         None
     }
@@ -88,6 +88,13 @@ pub trait Harness: Sync {
     /// Default to `false` because we need evidence of a transcript in addition to an ID.
     fn opened_conversation(&self, _payload: &str, _pid: Option<u32>) -> bool {
         false
+    }
+
+    /// Return `false` only if we can rule out a saved conversation for `id` under
+    /// `home`. We then discard the ID and start fresh. Otherwise, return `true`
+    /// (the default) so we try to resume even if we couldn't complete the lookup.
+    fn can_resume(&self, _id: &str, _home: Option<&Path>) -> bool {
+        true
     }
 
     /// Read the current session ID from the tool's on-disk registry. `pid`,

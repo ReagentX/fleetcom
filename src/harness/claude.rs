@@ -11,6 +11,7 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -68,6 +69,36 @@ impl Harness for Claude {
         owned_hook(payload, pid).is_some_and(|json| {
             json["source"].as_str() == Some("resume") && capture_id(&json, "session_id").is_some()
         })
+    }
+
+    /// We pin an ID at launch, before the first prompt. If we try to resume that ID
+    /// without a transcript, we get exit status 1. Look for `<id>.jsonl` in every
+    /// directory under `projects/` so we don't have to derive the project slug.
+    ///
+    /// Keep the ID unless we can rule out a transcript in every project. Search only
+    /// with an absolute `home`. To match Claude, we'd have to resolve a relative
+    /// override from the task's working directory and treat an empty override as
+    /// unset. If we used either path as is, we'd search from the daemon's directory.
+    fn can_resume(&self, id: &str, home: Option<&Path>) -> bool {
+        let Some(projects) = home
+            .filter(|h| h.is_absolute())
+            .and_then(|h| fs::read_dir(h.join("projects")).ok())
+        else {
+            return true;
+        };
+        let transcript = format!("{id}.jsonl");
+        for entry in projects {
+            // If we skip an unreadable entry, we could miss the transcript.
+            let Ok(entry) = entry else { return true };
+            // Skip stray files (`NotADirectory`) and missing transcripts (`NotFound`).
+            // On any other error, keep the ID.
+            let missing = fs::metadata(entry.path().join(&transcript))
+                .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
+            if !missing {
+                return true;
+            }
+        }
+        false
     }
 
     fn live_session_id(
@@ -147,7 +178,7 @@ mod tests {
             fixtures::{ID, OTHER, argv, paths},
             plan,
         },
-        testutil::{hook_json, temp},
+        testutil::{hook_json, relative_to_cwd, temp},
     };
 
     /// The overlay path from [`paths`].
@@ -185,6 +216,42 @@ mod tests {
     /// Convert epoch milliseconds to [`SystemTime`].
     fn at_ms(ms: u64) -> SystemTime {
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)
+    }
+
+    /// Reject an ID only after checking every project. Don't mistake the `<id>/`
+    /// directory sometimes stored beside `<id>.jsonl` for the transcript itself.
+    #[test]
+    fn can_resume_requires_proof_that_no_transcript_exists() {
+        let home = temp("claude_transcripts");
+        assert!(Claude.can_resume(ID, None), "no home");
+        assert!(Claude.can_resume(ID, Some(&home)), "no projects directory");
+
+        let project = home.join("projects").join("-a-project");
+        fs::create_dir_all(project.join(ID)).unwrap();
+        fs::write(home.join("projects").join("stray"), "").unwrap();
+        fs::write(project.join(format!("{OTHER}.jsonl")), "{}").unwrap();
+        assert!(!Claude.can_resume(ID, Some(&home)));
+        assert!(Claude.can_resume(OTHER, Some(&home)));
+
+        let relative = relative_to_cwd(&home);
+        assert!(relative.join("projects").is_dir(), "premise");
+        assert!(Claude.can_resume(ID, Some(&relative)), "relative home");
+    }
+
+    /// With read permission but no search permission on `projects`, we can list the
+    /// entries but can't check for transcripts. Keep the ID.
+    #[test]
+    fn can_resume_keeps_an_id_it_cannot_look_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp("claude_transcripts_locked");
+        let projects = home.join("projects");
+        fs::create_dir_all(projects.join("-p")).unwrap();
+        assert!(!Claude.can_resume(ID, Some(&home)), "premise");
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o400)).unwrap();
+        let kept = Claude.can_resume(ID, Some(&home));
+        // Restore search permission so we can remove the scratch directory.
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(kept);
     }
 
     /// For fresh launches, pin the minted ID; for resumes, specify the conversation ID.
