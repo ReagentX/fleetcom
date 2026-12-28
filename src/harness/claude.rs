@@ -71,11 +71,10 @@ impl Harness for Claude {
         })
     }
 
-    /// Check the path Claude reported instead of deriving one. Claude can use a
-    /// configuration directory we did not resolve, for example if a wrapper script sets
-    /// `CLAUDE_CONFIG_DIR`. Skip a relative path: Claude resolves it from the task's
-    /// directory, not ours. Claude names the path at startup but writes no file before the
-    /// first prompt.
+    /// At startup, we get `transcript_path` in `SessionStart` even for a new session
+    /// with no transcript yet. Use that path because the user can override
+    /// `CLAUDE_CONFIG_DIR` in a wrapper script. Skip relative paths to avoid resolving
+    /// them from the daemon's working directory instead of the task's.
     fn transcript_missing(&self, payload: &str, pid: Option<u32>) -> bool {
         owned_hook(payload, pid)
             .and_then(|json| json["transcript_path"].as_str().map(PathBuf::from))
@@ -85,8 +84,8 @@ impl Harness for Claude {
             })
     }
 
-    /// Match the exit status and error Claude reports when it cannot find `id`. Ignore
-    /// whitespace because Claude wraps the line to the terminal width.
+    /// Require exit status 1 and the "No conversation found" error for `id`. Ignore
+    /// whitespace so we can match the error across rows, even with a break inside `id`.
     fn refused_resume(&self, id: &str, code: i32, rows: &[String]) -> bool {
         let text: String = rows
             .iter()
@@ -213,8 +212,8 @@ mod tests {
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)
     }
 
-    /// Require an absolute path, reported by the task's own process, to a file that does
-    /// not exist. If we cannot check the path, report nothing.
+    /// Report a missing transcript only for `NotFound` at an absolute path from the
+    /// task's own process. We can't rule out a transcript in an unreadable directory.
     #[test]
     fn transcript_missing_requires_the_reported_path_to_be_absent() {
         use std::os::unix::fs::PermissionsExt;
@@ -247,8 +246,8 @@ mod tests {
         assert!(!missing(&path, 7), "saved");
     }
 
-    /// Match the error for the requested ID at any terminal width. Claude Code 2.1.358
-    /// prints one line at 80 columns and wraps before the ID at 50.
+    /// With Claude Code 2.1.358, we saw the entire error on one line at 80 columns
+    /// and a break before the ID at 50. Also check for a break within the ID.
     #[test]
     fn refused_resume_matches_the_wrapped_error() {
         let line = format!("No conversation found with session ID: {ID}");

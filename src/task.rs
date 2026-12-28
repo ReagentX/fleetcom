@@ -317,16 +317,16 @@ impl Task {
                 .is_some_and(|(h, payload)| h.opened_conversation(&payload, p.pid()))
     }
 
-    /// Whether the agent showed in this run that it has no conversation `id` to resume.
-    /// Accept either of these:
+    /// Decide whether to discard `id` on rerun. Return `true` in either case below.
     ///
-    /// - The agent reported a session, but we saw no conversation and the transcript it
-    ///   named does not exist.
-    /// - The agent wrote no capture and refused to resume `id`. Require the `home` and
-    ///   `binary` of the next launch to match this run: another `claude` on `PATH`, such as
-    ///   a wrapper script, can find conversations this one could not.
+    /// - We captured `id`, saw no conversation, and confirmed a missing transcript at
+    ///   the reported path.
+    /// - We read no capture data and identified a refusal to resume `id` from the exit
+    ///   code and final screen. Count the refusal only if we can identify the same
+    ///   `binary` and have the same `home` for both launches. The user may still be able
+    ///   to resume with another `claude` on `PATH` or a different configuration directory.
     ///
-    /// Return `false` for a stopped task: we have no run to check.
+    /// For a stopped task, return `false` because we have no run to check.
     pub fn nothing_to_resume(
         &self,
         id: &str,
@@ -346,8 +346,9 @@ impl Task {
                 && !self.has_conversation()
                 && h.transcript_missing(&payload, p.pid());
         }
-        // Any other payload still shows that an agent opened a session, for example as a
-        // child of a wrapper script. A refusal on screen is then only quoted text.
+        // If the user launched Claude as a child of a wrapper, we reject the hook
+        // payload for a PID mismatch. We could still see a quoted error in that
+        // session, so check the screen only when we read no payload at all.
         payload.is_empty()
             && p.harness_home.as_deref() == home
             && binary.is_some()

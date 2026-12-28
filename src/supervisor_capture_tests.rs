@@ -2140,10 +2140,11 @@ fn managed_rerun_without_an_id_starts_fresh() {
     }
 }
 
-/// Install a `claude` that resumes only a transcript in its own `CLAUDE_CONFIG_DIR`. As in
-/// Claude Code 2.1.358, name the transcript in the hook payload, but save it only once
-/// `out/prompted` exists. Refuse an unknown ID with the same error and exit code. Append
-/// the first two arguments of each launch to `out/launches`.
+/// Install a stub for Claude Code 2.1.358. On `--resume`, look for the transcript
+/// under `CLAUDE_CONFIG_DIR`. For an unknown ID, print the same error and exit with
+/// status 1 before writing a hook payload. Otherwise, include the path in the payload
+/// but write the transcript only after we create `out/prompted` to simulate a prompt.
+/// Append the first two arguments of every launch to `out/launches`.
 fn install_claude(path: &Path, out: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_executable(
@@ -2162,7 +2163,7 @@ fn install_claude(path: &Path, out: &Path) {
     );
 }
 
-/// A supervisor with [`install_claude`]'s stub on `PATH`, and the directories it uses.
+/// Test supervisor and scratch directory with the [`install_claude`] stub on `PATH`.
 struct ClaudeFleet {
     dir: crate::testutil::Scratch,
     s: Supervisor,
@@ -2192,7 +2193,7 @@ impl ClaudeFleet {
         ));
     }
 
-    /// Save the transcript of [`CAP_ID`] under `home`.
+    /// Save a transcript for [`CAP_ID`] under `home`.
     fn save_transcript(&self, home: &str) {
         let project = self.dir.join(home).join("projects").join("-p");
         std::fs::create_dir_all(&project).unwrap();
@@ -2207,7 +2208,7 @@ impl ClaudeFleet {
         load_recipe(&mut self.s, &config, "saved", &dir, vec![entry]);
     }
 
-    /// Rerun the task. Return the statuses from the request itself.
+    /// Discard pending events and return only the status messages from this rerun.
     fn rerun(&mut self) -> Vec<String> {
         let _ = self.s.drain();
         let id = self.s.tasks[0].id;
@@ -2215,12 +2216,12 @@ impl ClaudeFleet {
         notices(self.s.drain())
     }
 
-    /// The status for a rerun that discards `session`.
+    /// Format the expected status when we discard `session` on rerun.
     fn started_fresh(&self, session: &str) -> String {
         format!("task {}: {STARTED_FRESH} {session}", self.s.tasks[0].id)
     }
 
-    /// Replace `claude` on `PATH` with a wrapper that sets `CLAUDE_CONFIG_DIR` to `home`.
+    /// Override `CLAUDE_CONFIG_DIR` in a wrapper on `PATH`. Use `exec` to preserve the PID.
     fn wrap(&self, home: &str) {
         let real = self.dir.join("real");
         install_claude(&real, &self.dir);
@@ -2235,7 +2236,8 @@ impl ClaudeFleet {
         );
     }
 
-    /// Wait for launch number `n` to exit with all output read. Return its two arguments.
+    /// Wait for exit and the last output from launch `n`. Check the expected lifecycle
+    /// and return the flag and session ID from that launch.
     fn finished(&mut self, n: usize, expected: Lifecycle) -> (String, String) {
         let path = self.dir.join("launches");
         let mut launches = Vec::new();
@@ -2263,8 +2265,8 @@ impl ClaudeFleet {
     }
 }
 
-/// Start fresh with a new ID if Claude never saved the conversation we pinned. Resume it
-/// if Claude saved it, or if we saw a turn but cannot find the reported transcript.
+/// Start fresh only if we saw no turn and found no transcript at the reported path.
+/// After a turn, pass the pinned ID to `--resume` even without a transcript.
 #[test]
 fn claude_rerun_starts_fresh_only_before_the_first_prompt() {
     for (saved, turn) in [(false, false), (true, false), (false, true)] {
@@ -2299,8 +2301,8 @@ fn claude_rerun_starts_fresh_only_before_the_first_prompt() {
     }
 }
 
-/// Resume through a wrapper that sets its own `CLAUDE_CONFIG_DIR`, even if we resolved a
-/// different directory with a `projects` folder and no transcript.
+/// Override `CLAUDE_CONFIG_DIR` in a wrapper. Save the transcript only under the
+/// override so we'd miss it if we searched `projects` under the client's Claude home.
 #[test]
 fn claude_resumes_behind_a_wrapper_that_sets_its_home() {
     let mut f = ClaudeFleet::new("claude_wrapper");
@@ -2315,8 +2317,8 @@ fn claude_resumes_behind_a_wrapper_that_sets_its_home() {
     assert_eq!(f.finished(2, Lifecycle::Ok), resumed);
 }
 
-/// If Claude refuses the ID under one home, keep it for a client with another. Start fresh
-/// only when the user reruns under the home where Claude refused it.
+/// After a failed resume, retry the ID under a different Claude home. Start fresh
+/// only if we rerun under the same home as the failed attempt.
 #[test]
 fn claude_keeps_a_refused_id_for_another_home() {
     let mut f = ClaudeFleet::new("claude_two_homes");
@@ -2339,8 +2341,7 @@ fn claude_keeps_a_refused_id_for_another_home() {
     assert_eq!(f.finished(5, Lifecycle::Ok).0, "--session-id");
 }
 
-/// If one `claude` refuses the ID, keep it for another on `PATH`, even under the same
-/// resolved home.
+/// Retry the ID with a different `claude` on `PATH` even if we resolve the same home.
 #[test]
 fn claude_keeps_a_refused_id_for_another_binary() {
     let mut f = ClaudeFleet::new("claude_two_binaries");
@@ -2354,9 +2355,9 @@ fn claude_keeps_a_refused_id_for_another_binary() {
     assert_eq!(f.finished(2, Lifecycle::Ok), resumed);
 }
 
-/// Keep the ID if the run failed after Claude reported a session and quoted its own error,
-/// even if we reject the payload because Claude ran as a child of a wrapper. If we reject
-/// the payload, ignore the path in it too.
+/// With any hook payload, ignore a quoted "No conversation found" error even on
+/// exit status 1. If we reject the payload for a foreign PID or invalid ID, ignore
+/// the transcript path too.
 #[test]
 fn claude_keeps_an_id_without_evidence_against_it() {
     let quote = "echo \"quoted: No conversation found with session ID: $2\"; exit 1";
@@ -2391,8 +2392,8 @@ fn claude_keeps_an_id_without_evidence_against_it() {
     }
 }
 
-/// After loading an ID without a transcript, show Claude's refusal and keep the ID. On the
-/// next rerun, start fresh.
+/// Try the saved ID on the first launch, even for a stopped entry. Keep the ID
+/// after the failed attempt and start fresh on the next rerun.
 #[test]
 fn claude_starts_fresh_after_refusing_a_loaded_id() {
     for stopped in [false, true] {

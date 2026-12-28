@@ -220,9 +220,8 @@ const UPGRADE_AVAILABLE: &str = "upgrade available";
 /// Refusal unless the run is live, managed, and stale.
 const NO_UPGRADE: &str = "no upgrade available";
 
-/// Prefix for the ID we discard on rerun. See [`Task::nothing_to_resume`]. Name the ID so
-/// the user can still look for the conversation: Claude also refuses an ID whose
-/// transcript is in another project.
+/// Include the ID we discard on rerun (see [`Task::nothing_to_resume`]). The user
+/// may still be able to resume the conversation in another project with that ID.
 const STARTED_FRESH: &str = "started fresh, no conversation";
 
 /// Refusal when no launch context is installed.
@@ -1044,8 +1043,8 @@ impl Supervisor {
 
     /// Spawn a literal command, managed agent, rerun, or session entry. Retain the typed
     /// text or managed program word in `command` for display and persistence. Pass literal
-    /// text to the shell unchanged. Instrument only managed launches. Return the task and
-    /// any reduced-instrumentation notice for the caller to report.
+    /// text to the shell unchanged. Instrument only managed launches. Return the task
+    /// and any notice about reduced instrumentation.
     fn spawn_task(
         &mut self,
         id: u64,
@@ -1230,9 +1229,10 @@ impl Supervisor {
     }
 
     /// Rerun a finished or stopped task in place, preserving its ID, tag, group, and
-    /// name. For managed tasks, resolve the binary on the current `PATH` and resume the
-    /// best-known session ID. Start fresh if none is known, or if the agent showed in the
-    /// last run that it has no such conversation. For literal tasks, rerun the exact text.
+    /// name. For literal tasks, rerun the exact text. For managed tasks, resolve the
+    /// binary on the current `PATH` and try to resume with the ID from
+    /// [`Task::current_resume_id`]. Start fresh if we have no ID or decide to discard
+    /// it (see [`Task::nothing_to_resume`]).
     fn rerun(&mut self, id: u64) {
         let Some(i) = self.index_of(id) else {
             self.status(format!("rerun failed: no task {id}"));

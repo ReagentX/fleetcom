@@ -90,15 +90,15 @@ pub trait Harness: Sync {
         false
     }
 
-    /// Whether the agent named a transcript in `payload` that does not exist. Validate
-    /// `payload` for `pid` as in [`parse_capture`](Self::parse_capture). Default to
-    /// `false` for tools that do not report where they save a conversation.
+    /// Validate `payload` against `pid` as in [`parse_capture`](Self::parse_capture).
+    /// Return `true` only if we can confirm a missing transcript at the reported path.
+    /// Default to `false`.
     fn transcript_missing(&self, _payload: &str, _pid: Option<u32>) -> bool {
         false
     }
 
-    /// Whether the agent exited because it has no conversation `id` to resume, according to
-    /// its exit `code` and `rows`, its last screen. Default to `false` to keep the ID.
+    /// Check the exit `code` and final screen (`rows`) for a refusal to resume `id`.
+    /// Default to `false` to keep the ID.
     fn refused_resume(&self, _id: &str, _code: i32, _rows: &[String]) -> bool {
         false
     }

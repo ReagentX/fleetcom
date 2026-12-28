@@ -2501,9 +2501,9 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
     assert!(!argv[1].contains("--resume"), "{argv:#?}");
 }
 
-/// After `/resume` in a fresh Claude, omp, or agy session, reopen the captured
-/// conversation on upgrade even before a turn. Do so even if the transcript is missing:
-/// let Claude refuse the ID so we keep it. With only Claude's startup hook, start fresh.
+/// After `/resume` in a fresh Claude, omp, or agy session, pass the captured ID to
+/// `--resume` on upgrade even before the first turn. Keep the ID even if we can't
+/// find the Claude transcript. With only a Claude startup hook, start fresh.
 #[test]
 fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
