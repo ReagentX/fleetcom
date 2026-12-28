@@ -2549,8 +2549,9 @@ fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     }
 }
 
-/// Start fresh on upgrade when the transcript of a conversation we resumed is gone, and
-/// say so in the status.
+/// Even if we resumed a Claude conversation earlier, check for its transcript
+/// again on upgrade. If we confirm it's missing, start with a new ID and report
+/// the fresh start on the status line.
 #[test]
 fn upgrade_starts_fresh_when_the_transcript_is_gone() {
     const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";

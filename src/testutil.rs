@@ -67,8 +67,8 @@ pub fn temp(tag: &str) -> Scratch {
     Scratch(d)
 }
 
-/// Rewrite an absolute `path` relative to this process's directory: climb to `/`, then
-/// descend.
+/// Express an absolute `path` relative to the current working directory. Use `..`
+/// to reach `/`, then append `path` without its leading slash.
 pub fn relative_to_cwd(path: &Path) -> PathBuf {
     let ups = std::env::current_dir().unwrap().components().count() - 1;
     std::iter::repeat_n("..", ups)

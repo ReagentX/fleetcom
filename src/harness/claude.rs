@@ -71,12 +71,14 @@ impl Harness for Claude {
         })
     }
 
-    /// Look for the transcript `projects/<directory slug>/<id>.jsonl`. We pin an ID at
-    /// launch, but Claude writes no transcript before the first prompt, and it exits with
-    /// status 1 when asked to resume an ID without one. Search every project instead of
-    /// deriving the slug. Without an absolute home or a readable `projects`, we have no
-    /// proof: Claude resolves a relative home against the task's directory and treats an
-    /// empty one as unset, but we would read either from the daemon's directory.
+    /// We pin an ID at launch, before the first prompt. If we try to resume that ID
+    /// without a transcript, we get exit status 1. Look for `<id>.jsonl` in every
+    /// directory under `projects/` so we don't have to derive the project slug.
+    ///
+    /// Keep the ID unless we can rule out a transcript in every project. Search only
+    /// with an absolute `home`. To match Claude, we'd have to resolve a relative
+    /// override from the task's working directory and treat an empty override as
+    /// unset. If we used either path as is, we'd search from the daemon's directory.
     fn can_resume(&self, id: &str, home: Option<&Path>) -> bool {
         let Some(projects) = home
             .filter(|h| h.is_absolute())
@@ -86,9 +88,10 @@ impl Harness for Claude {
         };
         let transcript = format!("{id}.jsonl");
         for entry in projects {
-            // An entry we cannot read may hold the transcript.
+            // If we skip an unreadable entry, we could miss the transcript.
             let Ok(entry) = entry else { return true };
-            // `NotADirectory` means a stray file. Any other error proves nothing.
+            // Skip stray files (`NotADirectory`) and missing transcripts (`NotFound`).
+            // On any other error, keep the ID.
             let missing = fs::metadata(entry.path().join(&transcript))
                 .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
             if !missing {
@@ -215,8 +218,8 @@ mod tests {
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)
     }
 
-    /// Reject an ID only when no project holds its transcript. Claude keeps a directory
-    /// named for the ID beside some transcripts; that directory alone is no transcript.
+    /// Reject an ID only after checking every project. Don't mistake the `<id>/`
+    /// directory sometimes stored beside `<id>.jsonl` for the transcript itself.
     #[test]
     fn can_resume_requires_proof_that_no_transcript_exists() {
         let home = temp("claude_transcripts");
@@ -235,7 +238,8 @@ mod tests {
         assert!(Claude.can_resume(ID, Some(&relative)), "relative home");
     }
 
-    /// Keep the ID when we can list `projects` but cannot look inside its entries.
+    /// With read permission but no search permission on `projects`, we can list the
+    /// entries but can't check for transcripts. Keep the ID.
     #[test]
     fn can_resume_keeps_an_id_it_cannot_look_up() {
         use std::os::unix::fs::PermissionsExt;
@@ -245,7 +249,7 @@ mod tests {
         assert!(!Claude.can_resume(ID, Some(&home)), "premise");
         fs::set_permissions(&projects, fs::Permissions::from_mode(0o400)).unwrap();
         let kept = Claude.can_resume(ID, Some(&home));
-        // Restore access before asserting so the scratch tree can be removed.
+        // Restore search permission so we can remove the scratch directory.
         fs::set_permissions(&projects, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(kept);
     }

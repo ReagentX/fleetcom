@@ -2140,9 +2140,9 @@ fn managed_rerun_without_an_id_starts_fresh() {
     }
 }
 
-/// Start fresh when Claude has no transcript for the ID, whether we rerun a task we never
-/// prompted or load the ID from a session as a live or stopped entry. With a transcript,
-/// resume through the same three routes.
+/// Check the ID and launch notice when we rerun a Claude task, load a live entry,
+/// or restart a stopped entry after loading it. In each case, resume with the saved
+/// ID if we find its transcript. Otherwise, start fresh with a new ID.
 #[test]
 fn claude_resumes_only_a_conversation_with_a_transcript() {
     for (route, transcript) in [
