@@ -22,6 +22,8 @@ Press `r` on a finished managed task to rerun it with the same task ID, tag, gro
 
 Without a conversation ID, you start fresh on rerun or reload. For example, you won't have an ID if you save a new `omp` task before the first turn or a new `agy` task before the first prompt. In `codex`, we may have no ID if we cannot chain the configured notifier.
 
+In `claude`, you also start fresh when no transcript exists for the ID, for example if you never sent a prompt. See [Missing transcripts](#missing-transcripts).
+
 ## Process identity
 
 For managed launches, we execute the agent directly so we can check Claude captures, Claude registry records, and agy captures against the task leader's PID. With `$SHELL -c` and a login shell such as csh or tcsh, we'd get the shell's PID instead.
@@ -73,6 +75,12 @@ You can specify a Claude ID at launch. For a fresh managed launch, `fleetcom` ge
 ```
 
 To resume, `fleetcom` passes `--resume <uuid>` followed by `--settings`. Two keys are layered over your settings for the launched process alone; your settings files are not modified.
+
+#### Missing transcripts
+
+Claude receives its ID at launch, but writes no transcript until the first prompt. Before resuming an ID, `fleetcom` looks for `<claude-home>/projects/*/<uuid>.jsonl`. If none exists, `fleetcom` starts a fresh conversation under a new ID and reports `no saved conversation to resume, started fresh` on the status line. This applies to a rerun, an upgrade, and a loaded session or recovery snapshot.
+
+If `<claude-home>/projects` cannot be read, `fleetcom` passes the ID to Claude unchanged.
 
 #### Agent view is disabled
 
@@ -138,6 +146,11 @@ With `disableAgentView` in the overlay:
 - We exited with status 0 through `/exit`.
 
 For an unknown ID, we received "No conversation found with session ID: …" with exit status 1. We did not re-run the handoff cases with agent view enabled.
+
+#### Live validation: 2026-12-27, Claude Code 2.1.358
+
+- We found no transcript for a session we never prompted, whether we ended it with `SIGTERM` or `/exit`. Resuming its ID exited with status 1 and "No conversation found".
+- After `/clear`, we found a transcript under the new ID without sending another prompt, and resumed that ID.
 
 ### `codex`
 

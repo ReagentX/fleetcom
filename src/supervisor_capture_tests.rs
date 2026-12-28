@@ -2144,6 +2144,78 @@ fn managed_rerun_without_an_id_starts_fresh() {
     }
 }
 
+/// Start fresh when Claude has no transcript for the ID, whether we rerun a task we never
+/// prompted or load the ID from a session as a live or stopped entry. With a transcript,
+/// resume through the same three routes.
+#[test]
+fn claude_resumes_only_a_conversation_with_a_transcript() {
+    for (route, transcript) in [
+        ("rerun", false),
+        ("rerun", true),
+        ("load", false),
+        ("load", true),
+        ("stopped", false),
+        ("stopped", true),
+    ] {
+        let case = format!("{route}, transcript: {transcript}");
+        let dir = scratch(&format!("claude_transcript_{route}_{transcript}"));
+        let (bin, runtime, config) = (dir.join("bin"), dir.join("run"), dir.join("config"));
+        let project = dir.join("home").join("projects").join("-p");
+        std::fs::create_dir_all(&project).unwrap();
+        install_stub(&bin, "claude", &dir);
+        let mut s = sup_ctx(agent_ctx_plus(
+            &bin,
+            &runtime,
+            dir.to_path_buf(),
+            &[
+                ("FLEETCOM_CONFIG_DIR", &config),
+                ("CLAUDE_CONFIG_DIR", &dir.join("home")),
+            ],
+        ));
+        let save_transcript = |id: &str| {
+            if transcript {
+                std::fs::write(project.join(format!("{id}.jsonl")), "{}").unwrap();
+            }
+        };
+
+        let old = if route == "rerun" {
+            s.spawn_agent("claude", &dir, None);
+            let first = wait_argv(&mut s, &dir.join("argv"));
+            assert_eq!(first[0], "--session-id", "{case}");
+            save_transcript(&first[1]);
+            let id = s.tasks[0].id;
+            wait_for_lifecycle(&mut s, id, |l| l == Lifecycle::Ok);
+            std::fs::remove_file(dir.join("argv")).unwrap();
+            first[1].clone()
+        } else {
+            save_transcript(CAP_ID);
+            let mut entry = SessionEntry::managed("claude", Some(CAP_ID));
+            entry.stopped = route == "stopped";
+            load_recipe(&mut s, &config, "saved", &dir, vec![entry]);
+            CAP_ID.to_string()
+        };
+        if route != "load" {
+            let _ = s.drain();
+            let id = s.tasks[0].id;
+            s.apply(Command::Restart { id });
+        }
+
+        let argv = wait_argv(&mut s, &dir.join("argv"));
+        let noticed = notices(s.drain())
+            .iter()
+            .any(|n| n.contains(NOTHING_TO_RESUME));
+        assert_eq!(noticed, !transcript, "{case}");
+        assert_eq!(s.tasks[0].has_conversation(), transcript, "{case}");
+        assert_eq!(s.tasks[0].resume_id.as_ref(), Some(&argv[1]), "{case}");
+        if transcript {
+            assert_eq!(argv[..2], ["--resume", old.as_str()], "{case}");
+        } else {
+            assert_eq!(argv[0], "--session-id", "{case}");
+            assert_ne!(argv[1], old, "{case}: mint a new ID");
+        }
+    }
+}
+
 /// Save a managed entry with its current session ID, then reload it as managed: the
 /// selector and ID lead argv, the reloaded run's own capture is accepted, and the group
 /// survives.

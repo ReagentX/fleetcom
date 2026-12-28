@@ -70,6 +70,26 @@ impl Harness for Claude {
         })
     }
 
+    /// Look for the transcript `projects/<directory slug>/<id>.jsonl`. We pin an ID at
+    /// launch, but Claude writes no transcript before the first prompt, and it exits with
+    /// status 1 when asked to resume an ID without one. Search every project instead of
+    /// deriving the slug. Without a home or a readable `projects`, we have no proof.
+    fn can_resume(&self, id: &str, home: Option<&Path>) -> bool {
+        let Some(projects) = home.and_then(|h| fs::read_dir(h.join("projects")).ok()) else {
+            return true;
+        };
+        let transcript = format!("{id}.jsonl");
+        for entry in projects {
+            // An entry we cannot read may hold the transcript.
+            let Ok(entry) = entry else { return true };
+            let dir = entry.path();
+            if dir.is_dir() && dir.join(&transcript).try_exists().unwrap_or(true) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn live_session_id(
         &self,
         pid: u32,
@@ -185,6 +205,22 @@ mod tests {
     /// Convert epoch milliseconds to [`SystemTime`].
     fn at_ms(ms: u64) -> SystemTime {
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)
+    }
+
+    /// Reject an ID only when no project holds its transcript. Claude keeps a directory
+    /// named for the ID beside some transcripts; that directory alone is no transcript.
+    #[test]
+    fn can_resume_requires_proof_that_no_transcript_exists() {
+        let home = temp("claude_transcripts");
+        assert!(Claude.can_resume(ID, None), "no home");
+        assert!(Claude.can_resume(ID, Some(&home)), "no projects directory");
+
+        let project = home.join("projects").join("-a-project");
+        fs::create_dir_all(project.join(ID)).unwrap();
+        fs::write(home.join("projects").join("stray"), "").unwrap();
+        fs::write(project.join(format!("{OTHER}.jsonl")), "{}").unwrap();
+        assert!(!Claude.can_resume(ID, Some(&home)));
+        assert!(Claude.can_resume(OTHER, Some(&home)));
     }
 
     /// For fresh launches, pin the minted ID; for resumes, specify the conversation ID.

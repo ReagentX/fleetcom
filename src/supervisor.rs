@@ -220,6 +220,9 @@ const UPGRADE_AVAILABLE: &str = "upgrade available";
 /// Refusal unless the run is live, managed, and stale.
 const NO_UPGRADE: &str = "no upgrade available";
 
+/// Notice when we replace a resume with a fresh launch. See [`Harness::can_resume`].
+const NOTHING_TO_RESUME: &str = "no saved conversation to resume, started fresh";
+
 /// Refusal when no launch context is installed.
 const NO_LAUNCH_CONTEXT: &str = "no launch context; reconnect and retry";
 
@@ -1039,8 +1042,9 @@ impl Supervisor {
 
     /// Spawn a literal command, managed agent, rerun, or session entry. Retain the typed
     /// text or managed program word in `command` for display and persistence. Instrument
-    /// only managed launches; pass literal text to the shell unchanged. Return any
-    /// reduced-instrumentation notice alongside the task for the caller to report.
+    /// only managed launches; pass literal text to the shell unchanged. Start fresh instead
+    /// of resuming a conversation the agent no longer has. Return any notice of that or of
+    /// reduced instrumentation alongside the task for the caller to report.
     fn spawn_task(
         &mut self,
         id: u64,
@@ -1064,25 +1068,29 @@ impl Supervisor {
                     ));
                 };
                 let home = harness_home(&env, m.agent);
+                // Check here to cover reruns, upgrades, and loaded sessions, including IDs
+                // saved before the first prompt.
+                let intent = match &m.intent {
+                    Intent::Resume(id) if !m.agent.can_resume(id, home.as_deref()) => {
+                        notice = Some(NOTHING_TO_RESUME.to_string());
+                        &Intent::Fresh
+                    }
+                    intent => intent,
+                };
                 // Mint an ID only for fresh conversations; reuse the specified ID on
                 // resume.
-                let fresh = match m.intent {
+                let fresh = match intent {
                     Intent::Fresh => harness::uuid_v4(),
                     Intent::Resume(_) => None,
                 };
-                let plan = harness::plan(
-                    m.agent,
-                    &m.intent,
-                    fresh.as_deref(),
-                    &paths,
-                    home.as_deref(),
-                );
+                let plan =
+                    harness::plan(m.agent, intent, fresh.as_deref(), &paths, home.as_deref());
                 env.to_mut().extend(plan.env);
-                notice = plan.notice;
+                notice = plan.notice.or(notice);
                 // Record the file's identity before exec so we can compare it with
                 // the executable we would use for a rerun.
                 let binary = BinaryIdentity::of(&m.binary);
-                let resumed = matches!(m.intent, Intent::Resume(_));
+                let resumed = matches!(intent, Intent::Resume(_));
                 meta = Some((
                     m.agent,
                     home,

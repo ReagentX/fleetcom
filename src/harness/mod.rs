@@ -90,6 +90,13 @@ pub trait Harness: Sync {
         false
     }
 
+    /// Whether the tool may still hold conversation `id` under its `home`. Return `false`
+    /// only with proof that it does not: we then start fresh and drop the ID. Default to
+    /// `true` to let the tool decide.
+    fn can_resume(&self, _id: &str, _home: Option<&Path>) -> bool {
+        true
+    }
+
     /// Read the current session ID from the tool's on-disk registry. `pid`,
     /// `cwd`, and `spawned` identify the task; implementations must reject a
     /// record that does not match all three. Defaults to `None`.
