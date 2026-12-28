@@ -85,15 +85,15 @@ impl Harness for Claude {
             })
     }
 
-    /// Match Claude's error for an ID without a transcript. Ignore whitespace because
-    /// Claude wraps the line to the terminal width.
-    fn refused_resume(&self, id: &str, rows: &[String]) -> bool {
+    /// Match the exit status and error Claude reports when it cannot find `id`. Ignore
+    /// whitespace because Claude wraps the line to the terminal width.
+    fn refused_resume(&self, id: &str, code: i32, rows: &[String]) -> bool {
         let text: String = rows
             .iter()
             .flat_map(|row| row.chars())
             .filter(|c| !c.is_whitespace())
             .collect();
-        text.contains(&format!("NoconversationfoundwithsessionID:{id}"))
+        code == 1 && text.contains(&format!("NoconversationfoundwithsessionID:{id}"))
     }
 
     fn live_session_id(
@@ -258,10 +258,14 @@ mod tests {
             rows(&["No conversation found with session ID:", ID]),
             rows(&[head, tail]),
         ] {
-            assert!(Claude.refused_resume(ID, &screen), "{screen:?}");
-            assert!(!Claude.refused_resume(OTHER, &screen), "{screen:?}");
+            assert!(Claude.refused_resume(ID, 1, &screen), "{screen:?}");
+            assert!(!Claude.refused_resume(OTHER, 1, &screen), "{screen:?}");
+            assert!(
+                !Claude.refused_resume(ID, 143, &screen),
+                "killed: {screen:?}"
+            );
         }
-        assert!(!Claude.refused_resume(ID, &rows(&["Not logged in", ID])));
+        assert!(!Claude.refused_resume(ID, 1, &rows(&["Not logged in", ID])));
     }
 
     /// For fresh launches, pin the minted ID; for resumes, specify the conversation ID.

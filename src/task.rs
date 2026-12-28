@@ -317,31 +317,41 @@ impl Task {
                 .is_some_and(|(h, payload)| h.opened_conversation(&payload, p.pid()))
     }
 
-    /// Whether the agent showed in this run that it has no conversation `id` to resume
-    /// under `home`. Accept either of these:
+    /// Whether the agent showed in this run that it has no conversation `id` to resume.
+    /// Accept either of these:
     ///
-    /// - We saw no conversation, and the agent named a transcript that does not exist.
-    /// - The run failed, and the agent refused to resume `id`. Require the same `home`: we
-    ///   may still find the conversation under another one.
+    /// - The agent reported a session, but we saw no conversation and the transcript it
+    ///   named does not exist.
+    /// - The agent reported no session and refused to resume `id`. Require the `home` and
+    ///   `binary` of the next launch to match this run: another `claude` on `PATH`, such as
+    ///   a wrapper script, can find conversations this one could not.
     ///
     /// Return `false` for a stopped task: we have no run to check.
-    pub fn nothing_to_resume(&self, id: &str, home: Option<&Path>) -> bool {
+    pub fn nothing_to_resume(
+        &self,
+        id: &str,
+        home: Option<&Path>,
+        binary: Option<&crate::harness::BinaryIdentity>,
+    ) -> bool {
         let (Some(h), Some(p)) = (self.harness, &self.process) else {
             return false;
         };
-        let unsaved = || {
-            !self.has_conversation()
-                && p.capture_file
-                    .as_ref()
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .is_some_and(|payload| h.transcript_missing(&payload, p.pid()))
-        };
-        let refused = || {
-            p.exit_code.is_some_and(|code| code != 0)
-                && p.harness_home.as_deref() == home
-                && h.refused_resume(id, &p.parser.lock().live_rows())
-        };
-        unsaved() || refused()
+        let payload = p
+            .capture_file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        // Once the agent reports a session, a refusal on screen is only quoted text.
+        if let Some(reported) = h.parse_capture(&payload, p.pid()) {
+            return reported == id
+                && !self.has_conversation()
+                && h.transcript_missing(&payload, p.pid());
+        }
+        p.harness_home.as_deref() == home
+            && binary.is_some()
+            && p.binary.as_ref() == binary
+            && p.exit_code
+                .is_some_and(|code| h.refused_resume(id, code, &p.parser.lock().live_rows()))
     }
 
     /// Resolve the dashboard preview through the provenance cascade under

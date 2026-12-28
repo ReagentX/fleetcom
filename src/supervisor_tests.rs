@@ -2502,13 +2502,18 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
 }
 
 /// After `/resume` in a fresh Claude, omp, or agy session, reopen the captured
-/// conversation on upgrade even before a turn. With only Claude's startup hook, start
-/// fresh.
+/// conversation on upgrade even before a turn. Do so even if the transcript is missing:
+/// let Claude refuse the ID so we keep it. With only Claude's startup hook, start fresh.
 #[test]
 fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
     let cases = [
         ("claude", crate::testutil::hook_json(OPENED, "resume"), true),
+        (
+            "claude",
+            crate::testutil::hook_json(OPENED, "resume").replace("/dev/null", "/nonexistent.jsonl"),
+            true,
+        ),
         (
             "claude",
             crate::testutil::hook_json(OPENED, "startup"),

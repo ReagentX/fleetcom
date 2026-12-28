@@ -97,9 +97,9 @@ pub trait Harness: Sync {
         false
     }
 
-    /// Whether the agent reported on `rows`, the last screen of a failed run, that it has
-    /// no conversation `id` to resume. Default to `false` to keep the ID.
-    fn refused_resume(&self, _id: &str, _rows: &[String]) -> bool {
+    /// Whether the agent exited because it has no conversation `id` to resume, according to
+    /// its exit `code` and `rows`, its last screen. Default to `false` to keep the ID.
+    fn refused_resume(&self, _id: &str, _code: i32, _rows: &[String]) -> bool {
         false
     }
 

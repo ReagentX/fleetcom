@@ -2215,6 +2215,26 @@ impl ClaudeFleet {
         notices(self.s.drain())
     }
 
+    /// The status for a rerun that discards `session`.
+    fn started_fresh(&self, session: &str) -> String {
+        format!("task {}: {STARTED_FRESH} {session}", self.s.tasks[0].id)
+    }
+
+    /// Replace `claude` on `PATH` with a wrapper that sets `CLAUDE_CONFIG_DIR` to `home`.
+    fn wrap(&self, home: &str) {
+        let real = self.dir.join("real");
+        install_claude(&real, &self.dir);
+        install_script(
+            &self.dir.join("bin"),
+            "claude",
+            &format!(
+                "export CLAUDE_CONFIG_DIR='{}'\nexec '{}' \"$@\"",
+                self.dir.join(home).display(),
+                real.display()
+            ),
+        );
+    }
+
     /// Wait for launch number `n` to exit with all output read. Return its two arguments.
     fn finished(&mut self, n: usize, expected: Lifecycle) -> (String, String) {
         let path = self.dir.join("launches");
@@ -2257,6 +2277,8 @@ fn claude_rerun_starts_fresh_only_before_the_first_prompt() {
         let (flag, pinned) = f.finished(1, Lifecycle::Ok);
         assert_eq!(flag, "--session-id");
         f.s.tasks[0].process.as_mut().unwrap().conversation |= turn;
+        let t = &f.s.tasks[0];
+        assert!(!t.nothing_to_resume(CAP_OTHER, None, None), "another ID");
 
         let statuses = f.rerun();
         let expected = if turn {
@@ -2271,7 +2293,7 @@ fn claude_rerun_starts_fresh_only_before_the_first_prompt() {
         } else {
             assert_eq!(flag, "--session-id");
             assert_ne!(session, pinned, "mint a new ID");
-            assert!(statuses[0].contains(NOTHING_TO_RESUME), "{statuses:?}");
+            assert_eq!(statuses, [f.started_fresh(&pinned)]);
         }
         assert_eq!(f.s.tasks[0].resume_id.as_ref(), Some(&session));
     }
@@ -2282,17 +2304,7 @@ fn claude_rerun_starts_fresh_only_before_the_first_prompt() {
 #[test]
 fn claude_resumes_behind_a_wrapper_that_sets_its_home() {
     let mut f = ClaudeFleet::new("claude_wrapper");
-    let real = f.dir.join("real");
-    install_claude(&real, &f.dir);
-    install_script(
-        &f.dir.join("bin"),
-        "claude",
-        &format!(
-            "export CLAUDE_CONFIG_DIR='{}'\nexec '{}' \"$@\"",
-            f.dir.join("other").display(),
-            real.display()
-        ),
-    );
+    f.wrap("other");
     std::fs::create_dir_all(f.dir.join("home").join("projects").join("-p")).unwrap();
     f.save_transcript("other");
 
@@ -2323,8 +2335,62 @@ fn claude_keeps_a_refused_id_for_another_home() {
     f.connect("other");
     f.rerun();
     assert_eq!(f.finished(4, Lifecycle::Failed), resumed);
-    assert!(f.rerun()[0].contains(NOTHING_TO_RESUME));
+    assert_eq!(f.rerun(), [f.started_fresh(CAP_ID)]);
     assert_eq!(f.finished(5, Lifecycle::Ok).0, "--session-id");
+}
+
+/// If one `claude` refuses the ID, keep it for another on `PATH`, even under the same
+/// resolved home.
+#[test]
+fn claude_keeps_a_refused_id_for_another_binary() {
+    let mut f = ClaudeFleet::new("claude_two_binaries");
+    let resumed = ("--resume".to_string(), CAP_ID.to_string());
+    f.save_transcript("other");
+    f.load(false);
+    assert_eq!(f.finished(1, Lifecycle::Failed), resumed);
+
+    f.wrap("other");
+    assert_eq!(f.rerun(), Vec::<String>::new());
+    assert_eq!(f.finished(2, Lifecycle::Ok), resumed);
+}
+
+/// Keep the ID if the run failed after Claude reported a session and quoted its own error.
+/// Keep it too if we reject the payload: we cannot use the path in it.
+#[test]
+fn claude_keeps_an_id_without_evidence_against_it() {
+    let cases = [
+        (
+            "quoted",
+            "\"$2\" /dev/null",
+            "echo \"quoted: No conversation found with session ID: $2\"; exit 1",
+            Lifecycle::Failed,
+        ),
+        (
+            "rejected",
+            "bad /nonexistent.jsonl",
+            "exit 0",
+            Lifecycle::Ok,
+        ),
+    ];
+    for (case, payload, end, expected) in cases {
+        let mut f = ClaudeFleet::new(&format!("claude_kept_{case}"));
+        install_script(
+            &f.dir.join("bin"),
+            "claude",
+            &format!(
+                "echo \"$1 $2\" >> '{}/launches'\n\
+                 printf '%s\\n{{\"session_id\":\"%s\",\"transcript_path\":\"%s\"}}' \
+                 $$ {payload} > \"$FLEETCOM_CAPTURE_FILE\"\n{end}",
+                f.dir.display()
+            ),
+        );
+        let dir = f.dir.to_path_buf();
+        f.s.spawn_agent("claude", &dir, None);
+        let (_, pinned) = f.finished(1, expected);
+        assert_eq!(f.rerun(), Vec::<String>::new(), "{case}");
+        let second = f.finished(2, expected);
+        assert_eq!(second, ("--resume".to_string(), pinned), "{case}");
+    }
 }
 
 /// After loading an ID without a transcript, show Claude's refusal and keep the ID. On the
@@ -2341,8 +2407,7 @@ fn claude_starts_fresh_after_refusing_a_loaded_id() {
         assert_eq!(refused, ("--resume".to_string(), CAP_ID.to_string()));
         assert_eq!(f.s.tasks[0].current_resume_id().as_deref(), Some(CAP_ID));
 
-        let statuses = f.rerun();
-        assert!(statuses[0].contains(NOTHING_TO_RESUME), "{statuses:?}");
+        assert_eq!(f.rerun(), [f.started_fresh(CAP_ID)]);
         let (flag, session) = f.finished(2, Lifecycle::Ok);
         assert_eq!(flag, "--session-id");
         assert_ne!(session, CAP_ID);

@@ -220,8 +220,10 @@ const UPGRADE_AVAILABLE: &str = "upgrade available";
 /// Refusal unless the run is live, managed, and stale.
 const NO_UPGRADE: &str = "no upgrade available";
 
-/// Report a fresh start when we discard the ID on rerun. See [`Task::nothing_to_resume`].
-const NOTHING_TO_RESUME: &str = "no saved conversation to resume, started fresh";
+/// Prefix for the ID we discard on rerun. See [`Task::nothing_to_resume`]. Name the ID so
+/// the user can still look for the conversation: Claude also refuses an ID whose
+/// transcript is in another project.
+const STARTED_FRESH: &str = "started fresh, no conversation";
 
 /// Refusal when no launch context is installed.
 const NO_LAUNCH_CONTEXT: &str = "no launch context; reconnect and retry";
@@ -1250,6 +1252,9 @@ impl Supervisor {
         if self.flagship == Some(id) {
             self.flagship = None;
         }
+        let binary = self.tasks[i]
+            .harness
+            .and_then(|h| self.resolve_binary(h.shape().0));
         // Read the resume ID before retiring the old run and unlinking its capture file.
         let t = &self.tasks[i];
         let known = t.current_resume_id();
@@ -1258,12 +1263,15 @@ impl Supervisor {
             .as_ref()
             .zip(t.harness)
             .and_then(|(launch, h)| harness_home(&launch.env, h));
-        let discard = known
-            .as_ref()
-            .is_some_and(|session| t.nothing_to_resume(session, home.as_deref()));
-        match self.relaunch(i, known.filter(|_| !discard)) {
+        let (discarded, resume) = match known {
+            Some(session) if t.nothing_to_resume(&session, home.as_deref(), binary.as_ref()) => {
+                (Some(session), None)
+            }
+            known => (None, known),
+        };
+        let notice = discarded.map(|session| format!("{STARTED_FRESH} {session}"));
+        match self.relaunch(i, resume).map(|n| n.or(notice)) {
             Ok(Some(notice)) => self.status(format!("task {id}: {notice}")),
-            Ok(None) if discard => self.status(format!("task {id}: {NOTHING_TO_RESUME}")),
             Ok(None) => {}
             Err(RelaunchError::NoLaunchContext) => self.status(NO_LAUNCH_CONTEXT),
             Err(RelaunchError::Resolve(why)) => self.status(format!("{why}, not spawning")),
