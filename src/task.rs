@@ -322,7 +322,7 @@ impl Task {
     ///
     /// - The agent reported a session, but we saw no conversation and the transcript it
     ///   named does not exist.
-    /// - The agent reported no session and refused to resume `id`. Require the `home` and
+    /// - The agent wrote no capture and refused to resume `id`. Require the `home` and
     ///   `binary` of the next launch to match this run: another `claude` on `PATH`, such as
     ///   a wrapper script, can find conversations this one could not.
     ///
@@ -341,13 +341,15 @@ impl Task {
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
-        // Once the agent reports a session, a refusal on screen is only quoted text.
         if let Some(reported) = h.parse_capture(&payload, p.pid()) {
             return reported == id
                 && !self.has_conversation()
                 && h.transcript_missing(&payload, p.pid());
         }
-        p.harness_home.as_deref() == home
+        // Any other payload still shows that an agent opened a session, for example as a
+        // child of a wrapper script. A refusal on screen is then only quoted text.
+        payload.is_empty()
+            && p.harness_home.as_deref() == home
             && binary.is_some()
             && p.binary.as_ref() == binary
             && p.exit_code

@@ -442,7 +442,7 @@ Implement `Harness` in [`src/harness/mod.rs`](../src/harness/mod.rs) for each to
 - `parse_capture`: read an ID from the capture file's contents. The task leader's PID is supplied; when other processes can reach the capture channel, use it to refuse a payload that the task's own process did not write.
 - `live_session_id`: read the ID published on disk for a live session. Return `None` by default when no registry is available.
 - `transcript_missing`: return `true` if the agent named a transcript in the capture file and that file does not exist. If we also saw no conversation in the run, we discard the ID on rerun and start fresh. Return `false` by default.
-- `refused_resume`: return `true` if the exit code and last screen show that the agent has no conversation for the ID. We check this only if the agent reported no session in the capture file. We then discard the ID on the next rerun with the same home and binary and start fresh. Return `false` by default.
+- `refused_resume`: return `true` if the exit code and last screen show that the agent has no conversation for the ID. We check this only if the agent wrote nothing to the capture file. We then discard the ID on the next rerun with the same home and binary and start fresh. Return `false` by default.
 - `resolve_home`: locate the configuration directory for instrumentation, capture parsing, or registry lookups. Return `None` by default.
 
 Pass the launch environment to `resolve_home`. For Claude and Codex, check the explicit override first, then the tool's dot directory under `$HOME`. Store the resolved path with the task so you can look up Claude registry records and Codex rollouts under the launch-time home after a reconnect.

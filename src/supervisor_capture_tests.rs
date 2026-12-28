@@ -2354,20 +2354,18 @@ fn claude_keeps_a_refused_id_for_another_binary() {
     assert_eq!(f.finished(2, Lifecycle::Ok), resumed);
 }
 
-/// Keep the ID if the run failed after Claude reported a session and quoted its own error.
-/// Keep it too if we reject the payload: we cannot use the path in it.
+/// Keep the ID if the run failed after Claude reported a session and quoted its own error,
+/// even if we reject the payload because Claude ran as a child of a wrapper. If we reject
+/// the payload, ignore the path in it too.
 #[test]
 fn claude_keeps_an_id_without_evidence_against_it() {
+    let quote = "echo \"quoted: No conversation found with session ID: $2\"; exit 1";
     let cases = [
-        (
-            "quoted",
-            "\"$2\" /dev/null",
-            "echo \"quoted: No conversation found with session ID: $2\"; exit 1",
-            Lifecycle::Failed,
-        ),
+        ("quoted", "$$ \"$2\" /dev/null", quote, Lifecycle::Failed),
+        ("child", "1 \"$2\" /dev/null", quote, Lifecycle::Failed),
         (
             "rejected",
-            "bad /nonexistent.jsonl",
+            "$$ bad /nonexistent.jsonl",
             "exit 0",
             Lifecycle::Ok,
         ),
@@ -2380,7 +2378,7 @@ fn claude_keeps_an_id_without_evidence_against_it() {
             &format!(
                 "echo \"$1 $2\" >> '{}/launches'\n\
                  printf '%s\\n{{\"session_id\":\"%s\",\"transcript_path\":\"%s\"}}' \
-                 $$ {payload} > \"$FLEETCOM_CAPTURE_FILE\"\n{end}",
+                 {payload} > \"$FLEETCOM_CAPTURE_FILE\"\n{end}",
                 f.dir.display()
             ),
         );
