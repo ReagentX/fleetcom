@@ -2549,6 +2549,34 @@ fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     }
 }
 
+/// Start fresh on upgrade when the transcript of a conversation we resumed is gone, and
+/// say so in the status.
+#[test]
+fn upgrade_starts_fresh_when_the_transcript_is_gone() {
+    const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
+    let dir = scratch("upgrade_no_transcript");
+    std::fs::write(
+        dir.join("opened"),
+        crate::testutil::hook_json(OPENED, "resume"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("claude-home").join("projects").join("-p")).unwrap();
+    let (mut s, id) = stub_fleet(&dir, "claude", None);
+    make_stale(&mut s, &dir, "claude", id);
+    assert!(s.tasks[0].has_conversation(), "premise");
+    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
+    let statuses = tick_until_run(&mut s, id, 1);
+    assert_eq!(
+        statuses,
+        vec![format!("upgraded claude; {NOTHING_TO_RESUME}")]
+    );
+
+    let argv = stub_argv(&dir, 2);
+    assert_eq!(argv.len(), 2, "{argv:#?}");
+    assert!(argv[1].starts_with("--session-id "), "{argv:#?}");
+    assert!(!argv[1].contains(OPENED), "{argv:#?}");
+}
+
 /// Confirm staleness with a fresh lookup before terminating. If we can no longer run
 /// the replacement or we find the original file again, refuse the upgrade. Keep the
 /// agent alive, leave no relaunch queued, and drop the marker immediately.

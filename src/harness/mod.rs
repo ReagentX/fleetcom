@@ -51,8 +51,8 @@ pub const BINARY_ENV: &str = "FLEETCOM_BINARY";
 pub trait Harness: Sync {
     /// Resolve the tool's configuration root from the launch environment. It serves the
     /// overlay (codex's `config.toml` notify route), arrival validation (codex rollouts),
-    /// and the live registry (claude's `sessions/`). Return `None` when the tool reads no
-    /// configuration.
+    /// the transcript check (claude's `projects/`), and the live registry (claude's
+    /// `sessions/`). Return `None` when the tool reads no configuration.
     fn resolve_home(&self, _env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
         None
     }

@@ -11,6 +11,7 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -73,17 +74,24 @@ impl Harness for Claude {
     /// Look for the transcript `projects/<directory slug>/<id>.jsonl`. We pin an ID at
     /// launch, but Claude writes no transcript before the first prompt, and it exits with
     /// status 1 when asked to resume an ID without one. Search every project instead of
-    /// deriving the slug. Without a home or a readable `projects`, we have no proof.
+    /// deriving the slug. Without an absolute home or a readable `projects`, we have no
+    /// proof: Claude resolves a relative home against the task's directory and treats an
+    /// empty one as unset, but we would read either from the daemon's directory.
     fn can_resume(&self, id: &str, home: Option<&Path>) -> bool {
-        let Some(projects) = home.and_then(|h| fs::read_dir(h.join("projects")).ok()) else {
+        let Some(projects) = home
+            .filter(|h| h.is_absolute())
+            .and_then(|h| fs::read_dir(h.join("projects")).ok())
+        else {
             return true;
         };
         let transcript = format!("{id}.jsonl");
         for entry in projects {
             // An entry we cannot read may hold the transcript.
             let Ok(entry) = entry else { return true };
-            let dir = entry.path();
-            if dir.is_dir() && dir.join(&transcript).try_exists().unwrap_or(true) {
+            // `NotADirectory` means a stray file. Any other error proves nothing.
+            let missing = fs::metadata(entry.path().join(&transcript))
+                .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
+            if !missing {
                 return true;
             }
         }
@@ -167,7 +175,7 @@ mod tests {
             fixtures::{ID, OTHER, argv, paths},
             plan,
         },
-        testutil::{hook_json, temp},
+        testutil::{hook_json, relative_to_cwd, temp},
     };
 
     /// The overlay path from [`paths`].
@@ -221,6 +229,25 @@ mod tests {
         fs::write(project.join(format!("{OTHER}.jsonl")), "{}").unwrap();
         assert!(!Claude.can_resume(ID, Some(&home)));
         assert!(Claude.can_resume(OTHER, Some(&home)));
+
+        let relative = relative_to_cwd(&home);
+        assert!(relative.join("projects").is_dir(), "premise");
+        assert!(Claude.can_resume(ID, Some(&relative)), "relative home");
+    }
+
+    /// Keep the ID when we can list `projects` but cannot look inside its entries.
+    #[test]
+    fn can_resume_keeps_an_id_it_cannot_look_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp("claude_transcripts_locked");
+        let projects = home.join("projects");
+        fs::create_dir_all(projects.join("-p")).unwrap();
+        assert!(!Claude.can_resume(ID, Some(&home)), "premise");
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o400)).unwrap();
+        let kept = Claude.can_resume(ID, Some(&home));
+        // Restore access before asserting so the scratch tree can be removed.
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(kept);
     }
 
     /// For fresh launches, pin the minted ID; for resumes, specify the conversation ID.

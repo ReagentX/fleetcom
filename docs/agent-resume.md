@@ -80,7 +80,7 @@ To resume, `fleetcom` passes `--resume <uuid>` followed by `--settings`. Two key
 
 Claude receives its ID at launch, but writes no transcript until the first prompt. Before resuming an ID, `fleetcom` looks for `<claude-home>/projects/*/<uuid>.jsonl`. If none exists, `fleetcom` starts a fresh conversation under a new ID and reports `no saved conversation to resume, started fresh` on the status line. This applies to a rerun, an upgrade, and a loaded session or recovery snapshot.
 
-If `<claude-home>/projects` cannot be read, `fleetcom` passes the ID to Claude unchanged.
+If `<claude-home>` is a relative path, or if `projects` or a directory in it cannot be read, `fleetcom` passes the ID to Claude unchanged.
 
 #### Agent view is disabled
 
@@ -432,9 +432,10 @@ Implement `Harness` in [`src/harness/mod.rs`](../src/harness/mod.rs) for each to
 - `overlay`: return the argv elements to append after conversation selection, the environment entries, and any launch notice. Pass the elements directly to the binary, and report the notice through the supervisor after a successful spawn.
 - `parse_capture`: read an ID from the capture file's contents. The task leader's PID is supplied; when other processes can reach the capture channel, use it to refuse a payload that the task's own process did not write.
 - `live_session_id`: read the ID published on disk for a live session. Return `None` by default when no registry is available.
-- `resolve_home`: resolve the configuration needed by instrumentation, capture parsing, or the live registry. Return `None` by default.
+- `can_resume`: return `false` only with proof that the tool no longer holds the conversation. We then start fresh and drop the ID. Return `true` by default to let the tool decide.
+- `resolve_home`: resolve the configuration needed by instrumentation, capture parsing, the transcript check, or the live registry. Return `None` by default.
 
-Pass the launch environment to `resolve_home`. For Claude and Codex, check the explicit override first, then the tool's dot directory under `$HOME`. Without either, use the supervisor's platform home. Store the resolved path with the task so you can still look up Claude registry records and Codex rollouts under the launch-time home after a reconnect. For Grok, omp, and agy, skip home resolution and pass the environment through unchanged.
+Pass the launch environment to `resolve_home`. For Claude and Codex, check the explicit override first, then the tool's dot directory under `$HOME`. Without either, use the supervisor's platform home, except in the transcript check: there, pass the ID to Claude unchanged. Store the resolved path with the task so you can still look up Claude registry records and Codex rollouts under the launch-time home after a reconnect. For Grok, omp, and agy, skip home resolution and pass the environment through unchanged.
 
 ## Environment variables
 
@@ -444,5 +445,5 @@ Pass the launch environment to `resolve_home`. For Claude and Codex, check the e
 | `FLEETCOM_CAPTURE_FILE` | Per-run capture file used by the injected hook, notifier, extension module, or title command. |
 | `FLEETCOM_NOTIFY_CHAIN` | Newline-joined argv for the configured Codex notifier; empty when none is active. |
 | `FLEETCOM_BINARY` | Path to the daemon executable for validation through `--codex-notify-v1` in the notifier or `--agy-state-v1` in the title command. Omit this override without a usable executable. |
-| `CLAUDE_CONFIG_DIR` | Claude home holding the `sessions/<pid>.json` registry; defaults to `$HOME/.claude`. |
+| `CLAUDE_CONFIG_DIR` | Claude home holding the `sessions/<pid>.json` registry and the `projects/` transcripts; defaults to `$HOME/.claude`. |
 | `CODEX_HOME` | Codex home holding `config.toml` for notify routing and the `sessions/` rollouts; defaults to `$HOME/.codex`. |

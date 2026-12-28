@@ -4,7 +4,7 @@ use crate::{
     protocol::{Lifecycle, Preview, PreviewSource},
     testutil::{
         agy_state, codex_session_meta, dead_pid, hook_json, install_codex_rollout,
-        install_codex_root, install_resident_shell, with_shell,
+        install_codex_root, install_resident_shell, relative_to_cwd, with_shell,
     },
 };
 
@@ -737,11 +737,7 @@ fn a_relative_runtime_root_reaches_every_agent_as_absolute_paths() {
     let dir = scratch("cap_relative_root");
     let (bin, work, codex_home) = (dir.join("bin"), dir.join("work"), dir.join("codex-home"));
     std::fs::create_dir_all(&work).unwrap();
-    // Climb from this process's directory to `/`, then descend to the runtime directory.
-    let ups = std::env::current_dir().unwrap().components().count() - 1;
-    let runtime = std::iter::repeat_n("..", ups)
-        .collect::<PathBuf>()
-        .join(dir.join("run").strip_prefix("/").unwrap());
+    let runtime = relative_to_cwd(&dir.join("run"));
     assert!(runtime.is_relative(), "premise");
 
     for (agent, asset) in [
