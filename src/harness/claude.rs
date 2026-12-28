@@ -71,34 +71,29 @@ impl Harness for Claude {
         })
     }
 
-    /// We pin an ID at launch, before the first prompt. If we try to resume that ID
-    /// without a transcript, we get exit status 1. Look for `<id>.jsonl` in every
-    /// directory under `projects/` so we don't have to derive the project slug.
-    ///
-    /// Keep the ID unless we can rule out a transcript in every project. Search only
-    /// with an absolute `home`. To match Claude, we'd have to resolve a relative
-    /// override from the task's working directory and treat an empty override as
-    /// unset. If we used either path as is, we'd search from the daemon's directory.
-    fn can_resume(&self, id: &str, home: Option<&Path>) -> bool {
-        let Some(projects) = home
-            .filter(|h| h.is_absolute())
-            .and_then(|h| fs::read_dir(h.join("projects")).ok())
-        else {
-            return true;
-        };
-        let transcript = format!("{id}.jsonl");
-        for entry in projects {
-            // If we skip an unreadable entry, we could miss the transcript.
-            let Ok(entry) = entry else { return true };
-            // Skip stray files (`NotADirectory`) and missing transcripts (`NotFound`).
-            // On any other error, keep the ID.
-            let missing = fs::metadata(entry.path().join(&transcript))
-                .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
-            if !missing {
-                return true;
-            }
-        }
-        false
+    /// Check the path Claude reported instead of deriving one. Claude can use a
+    /// configuration directory we did not resolve, for example if a wrapper script sets
+    /// `CLAUDE_CONFIG_DIR`. Skip a relative path: Claude resolves it from the task's
+    /// directory, not ours. Claude names the path at startup but writes no file before the
+    /// first prompt.
+    fn transcript_missing(&self, payload: &str, pid: Option<u32>) -> bool {
+        owned_hook(payload, pid)
+            .and_then(|json| json["transcript_path"].as_str().map(PathBuf::from))
+            .is_some_and(|path| {
+                path.is_absolute()
+                    && fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+            })
+    }
+
+    /// Match Claude's error for an ID without a transcript. Ignore whitespace because
+    /// Claude wraps the line to the terminal width.
+    fn refused_resume(&self, id: &str, rows: &[String]) -> bool {
+        let text: String = rows
+            .iter()
+            .flat_map(|row| row.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        text.contains(&format!("NoconversationfoundwithsessionID:{id}"))
     }
 
     fn live_session_id(
@@ -178,7 +173,7 @@ mod tests {
             fixtures::{ID, OTHER, argv, paths},
             plan,
         },
-        testutil::{hook_json, relative_to_cwd, temp},
+        testutil::{hook_json, rows, temp},
     };
 
     /// The overlay path from [`paths`].
@@ -218,40 +213,55 @@ mod tests {
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)
     }
 
-    /// Reject an ID only after checking every project. Don't mistake the `<id>/`
-    /// directory sometimes stored beside `<id>.jsonl` for the transcript itself.
+    /// Require an absolute path, reported by the task's own process, to a file that does
+    /// not exist. If we cannot check the path, report nothing.
     #[test]
-    fn can_resume_requires_proof_that_no_transcript_exists() {
-        let home = temp("claude_transcripts");
-        assert!(Claude.can_resume(ID, None), "no home");
-        assert!(Claude.can_resume(ID, Some(&home)), "no projects directory");
+    fn transcript_missing_requires_the_reported_path_to_be_absent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("claude_transcript");
+        let project = dir.join("projects").join("-p");
+        fs::create_dir_all(&project).unwrap();
+        let path = project.join(format!("{ID}.jsonl"));
+        let missing = |path: &Path, pid: u32| {
+            let payload = format!(
+                "7\n{{\"session_id\":\"{ID}\",\"transcript_path\":\"{}\"}}",
+                path.display()
+            );
+            Claude.transcript_missing(&payload, Some(pid))
+        };
+        assert!(missing(&path, 7));
+        assert!(!missing(&path, 8), "another process");
+        assert!(
+            !missing(Path::new("projects/-p/x.jsonl"), 7),
+            "relative path"
+        );
+        assert!(!Claude.transcript_missing("7\n{}", Some(7)), "no path");
 
-        let project = home.join("projects").join("-a-project");
-        fs::create_dir_all(project.join(ID)).unwrap();
-        fs::write(home.join("projects").join("stray"), "").unwrap();
-        fs::write(project.join(format!("{OTHER}.jsonl")), "{}").unwrap();
-        assert!(!Claude.can_resume(ID, Some(&home)));
-        assert!(Claude.can_resume(OTHER, Some(&home)));
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = missing(&path, 7);
+        // Restore access so we can remove the scratch directory.
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!unreadable, "unreadable directory");
 
-        let relative = relative_to_cwd(&home);
-        assert!(relative.join("projects").is_dir(), "premise");
-        assert!(Claude.can_resume(ID, Some(&relative)), "relative home");
+        fs::write(&path, "{}").unwrap();
+        assert!(!missing(&path, 7), "saved");
     }
 
-    /// With read permission but no search permission on `projects`, we can list the
-    /// entries but can't check for transcripts. Keep the ID.
+    /// Match the error for the requested ID at any terminal width. Claude Code 2.1.358
+    /// prints one line at 80 columns and wraps before the ID at 50.
     #[test]
-    fn can_resume_keeps_an_id_it_cannot_look_up() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = temp("claude_transcripts_locked");
-        let projects = home.join("projects");
-        fs::create_dir_all(projects.join("-p")).unwrap();
-        assert!(!Claude.can_resume(ID, Some(&home)), "premise");
-        fs::set_permissions(&projects, fs::Permissions::from_mode(0o400)).unwrap();
-        let kept = Claude.can_resume(ID, Some(&home));
-        // Restore search permission so we can remove the scratch directory.
-        fs::set_permissions(&projects, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(kept);
+    fn refused_resume_matches_the_wrapped_error() {
+        let line = format!("No conversation found with session ID: {ID}");
+        let (head, tail) = line.split_at(60);
+        for screen in [
+            rows(&["", &line, ""]),
+            rows(&["No conversation found with session ID:", ID]),
+            rows(&[head, tail]),
+        ] {
+            assert!(Claude.refused_resume(ID, &screen), "{screen:?}");
+            assert!(!Claude.refused_resume(OTHER, &screen), "{screen:?}");
+        }
+        assert!(!Claude.refused_resume(ID, &rows(&["Not logged in", ID])));
     }
 
     /// For fresh launches, pin the minted ID; for resumes, specify the conversation ID.

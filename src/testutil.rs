@@ -265,11 +265,12 @@ pub fn install_codex_root(home: &Path, thread: &str) -> PathBuf {
 }
 
 /// Build the JSON object Claude's `SessionStart` hook receives for session `id`
-/// started from `source`. Omit the newline present in hook stdin; callers that need
-/// the complete capture payload can append it.
+/// started from `source`. Name a transcript that exists, as for a saved conversation.
+/// Omit the newline present in hook stdin; callers that need the complete capture
+/// payload can append it.
 pub fn hook_json(id: &str, source: &str) -> String {
     format!(
-        r#"{{"session_id":"{id}","transcript_path":"/t/x.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"{source}"}}"#
+        r#"{{"session_id":"{id}","transcript_path":"/dev/null","cwd":"/w","hook_event_name":"SessionStart","source":"{source}"}}"#
     )
 }
 

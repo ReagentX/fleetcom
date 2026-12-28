@@ -317,6 +317,33 @@ impl Task {
                 .is_some_and(|(h, payload)| h.opened_conversation(&payload, p.pid()))
     }
 
+    /// Whether the agent showed in this run that it has no conversation `id` to resume
+    /// under `home`. Accept either of these:
+    ///
+    /// - We saw no conversation, and the agent named a transcript that does not exist.
+    /// - The run failed, and the agent refused to resume `id`. Require the same `home`: we
+    ///   may still find the conversation under another one.
+    ///
+    /// Return `false` for a stopped task: we have no run to check.
+    pub fn nothing_to_resume(&self, id: &str, home: Option<&Path>) -> bool {
+        let (Some(h), Some(p)) = (self.harness, &self.process) else {
+            return false;
+        };
+        let unsaved = || {
+            !self.has_conversation()
+                && p.capture_file
+                    .as_ref()
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .is_some_and(|payload| h.transcript_missing(&payload, p.pid()))
+        };
+        let refused = || {
+            p.exit_code.is_some_and(|code| code != 0)
+                && p.harness_home.as_deref() == home
+                && h.refused_resume(id, &p.parser.lock().live_rows())
+        };
+        unsaved() || refused()
+    }
+
     /// Resolve the dashboard preview through the provenance cascade under
     /// the grid lock (see [`crate::preview`]). Use the caller's tick instant
     /// `now` for every task in a snapshot. For a stopped task, return an empty,

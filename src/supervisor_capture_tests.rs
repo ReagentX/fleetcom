@@ -2140,75 +2140,212 @@ fn managed_rerun_without_an_id_starts_fresh() {
     }
 }
 
-/// Check the ID and launch notice when we rerun a Claude task, load a live entry,
-/// or restart a stopped entry after loading it. In each case, resume with the saved
-/// ID if we find its transcript. Otherwise, start fresh with a new ID.
-#[test]
-fn claude_resumes_only_a_conversation_with_a_transcript() {
-    for (route, transcript) in [
-        ("rerun", false),
-        ("rerun", true),
-        ("load", false),
-        ("load", true),
-        ("stopped", false),
-        ("stopped", true),
-    ] {
-        let case = format!("{route}, transcript: {transcript}");
-        let dir = scratch(&format!("claude_transcript_{route}_{transcript}"));
-        let (bin, runtime, config) = (dir.join("bin"), dir.join("run"), dir.join("config"));
-        let project = dir.join("home").join("projects").join("-p");
-        std::fs::create_dir_all(&project).unwrap();
-        install_stub(&bin, "claude", &dir);
-        let mut s = sup_ctx(agent_ctx_plus(
-            &bin,
-            &runtime,
-            dir.to_path_buf(),
+/// Install a `claude` that resumes only a transcript in its own `CLAUDE_CONFIG_DIR`. As in
+/// Claude Code 2.1.358, name the transcript in the hook payload, but save it only once
+/// `out/prompted` exists. Refuse an unknown ID with the same error and exit code. Append
+/// the first two arguments of each launch to `out/launches`.
+fn install_claude(path: &Path, out: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_executable(
+        path,
+        &format!(
+            "t=\"$CLAUDE_CONFIG_DIR/projects/-p/$2.jsonl\"\n\
+             echo \"$1 $2\" >> '{out}/launches'\n\
+             if [ \"$1\" = --resume ] && [ ! -e \"$t\" ]; then\n\
+             echo \"No conversation found with session ID: $2\"; exit 1\n\
+             fi\n\
+             printf '%s\\n{{\"session_id\":\"%s\",\"transcript_path\":\"%s\"}}' \
+             $$ \"$2\" \"$t\" > \"$FLEETCOM_CAPTURE_FILE\"\n\
+             if [ -e '{out}/prompted' ]; then mkdir -p \"${{t%/*}}\"; echo > \"$t\"; fi",
+            out = out.display()
+        ),
+    );
+}
+
+/// A supervisor with [`install_claude`]'s stub on `PATH`, and the directories it uses.
+struct ClaudeFleet {
+    dir: crate::testutil::Scratch,
+    s: Supervisor,
+}
+
+impl ClaudeFleet {
+    fn new(tag: &str) -> Self {
+        let dir = scratch(tag);
+        install_claude(&dir.join("bin").join("claude"), &dir);
+        let s = sup(24, 80);
+        let mut fleet = Self { dir, s };
+        fleet.connect("home");
+        fleet
+    }
+
+    /// Reconnect with `CLAUDE_CONFIG_DIR` set to `home` in the scratch directory.
+    fn connect(&mut self, home: &str) {
+        let config = self.dir.join("config");
+        self.s.set_launch_context(agent_ctx_plus(
+            &self.dir.join("bin"),
+            &self.dir.join("run"),
+            self.dir.to_path_buf(),
             &[
                 ("FLEETCOM_CONFIG_DIR", &config),
-                ("CLAUDE_CONFIG_DIR", &dir.join("home")),
+                ("CLAUDE_CONFIG_DIR", &self.dir.join(home)),
             ],
         ));
-        let save_transcript = |id: &str| {
-            if transcript {
-                std::fs::write(project.join(format!("{id}.jsonl")), "{}").unwrap();
-            }
-        };
+    }
 
-        let old = if route == "rerun" {
-            s.spawn_agent("claude", &dir, None);
-            let first = wait_argv(&mut s, &dir.join("argv"));
-            assert_eq!(first[0], "--session-id", "{case}");
-            save_transcript(&first[1]);
-            let id = s.tasks[0].id;
-            wait_for_lifecycle(&mut s, id, |l| l == Lifecycle::Ok);
-            std::fs::remove_file(dir.join("argv")).unwrap();
-            first[1].clone()
-        } else {
-            save_transcript(CAP_ID);
-            let mut entry = SessionEntry::managed("claude", Some(CAP_ID));
-            entry.stopped = route == "stopped";
-            load_recipe(&mut s, &config, "saved", &dir, vec![entry]);
-            CAP_ID.to_string()
-        };
-        if route != "load" {
-            let _ = s.drain();
-            let id = s.tasks[0].id;
-            s.apply(Command::Restart { id });
-        }
+    /// Save the transcript of [`CAP_ID`] under `home`.
+    fn save_transcript(&self, home: &str) {
+        let project = self.dir.join(home).join("projects").join("-p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{CAP_ID}.jsonl")), "{}").unwrap();
+    }
 
-        let argv = wait_argv(&mut s, &dir.join("argv"));
-        let noticed = notices(s.drain())
-            .iter()
-            .any(|n| n.contains(NOTHING_TO_RESUME));
-        assert_eq!(noticed, !transcript, "{case}");
-        assert_eq!(s.tasks[0].has_conversation(), transcript, "{case}");
-        assert_eq!(s.tasks[0].resume_id.as_ref(), Some(&argv[1]), "{case}");
-        if transcript {
-            assert_eq!(argv[..2], ["--resume", old.as_str()], "{case}");
-        } else {
-            assert_eq!(argv[0], "--session-id", "{case}");
-            assert_ne!(argv[1], old, "{case}: mint a new ID");
+    /// Load a session with one Claude entry for [`CAP_ID`].
+    fn load(&mut self, stopped: bool) {
+        let mut entry = SessionEntry::managed("claude", Some(CAP_ID));
+        entry.stopped = stopped;
+        let (config, dir) = (self.dir.join("config"), self.dir.to_path_buf());
+        load_recipe(&mut self.s, &config, "saved", &dir, vec![entry]);
+    }
+
+    /// Rerun the task. Return the statuses from the request itself.
+    fn rerun(&mut self) -> Vec<String> {
+        let _ = self.s.drain();
+        let id = self.s.tasks[0].id;
+        self.s.apply(Command::Restart { id });
+        notices(self.s.drain())
+    }
+
+    /// Wait for launch number `n` to exit with all output read. Return its two arguments.
+    fn finished(&mut self, n: usize, expected: Lifecycle) -> (String, String) {
+        let path = self.dir.join("launches");
+        let mut launches = Vec::new();
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                self.s.tick();
+                launches = std::fs::read_to_string(&path)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_string)
+                    .collect();
+                launches.len() == n
+                    && self.s.tasks[0]
+                        .process
+                        .as_ref()
+                        .is_some_and(|p| p.finished.is_some())
+                    && self.s.tasks[0].resolve_preview(Instant::now()).frozen
+            }),
+            "launch {n} never finished: {launches:?}"
+        );
+        let id = self.s.tasks[0].id;
+        wait_for_lifecycle(&mut self.s, id, |l| l == expected);
+        let (flag, session) = launches[n - 1].split_once(' ').unwrap();
+        (flag.to_string(), session.to_string())
+    }
+}
+
+/// Start fresh with a new ID if Claude never saved the conversation we pinned. Resume it
+/// if Claude saved it, or if we saw a turn but cannot find the reported transcript.
+#[test]
+fn claude_rerun_starts_fresh_only_before_the_first_prompt() {
+    for (saved, turn) in [(false, false), (true, false), (false, true)] {
+        let mut f = ClaudeFleet::new(&format!("claude_rerun_{saved}_{turn}"));
+        if saved {
+            std::fs::write(f.dir.join("prompted"), "").unwrap();
         }
+        let dir = f.dir.to_path_buf();
+        f.s.spawn_agent("claude", &dir, None);
+        let (flag, pinned) = f.finished(1, Lifecycle::Ok);
+        assert_eq!(flag, "--session-id");
+        f.s.tasks[0].process.as_mut().unwrap().conversation |= turn;
+
+        let statuses = f.rerun();
+        let expected = if turn {
+            Lifecycle::Failed
+        } else {
+            Lifecycle::Ok
+        };
+        let (flag, session) = f.finished(2, expected);
+        if saved || turn {
+            assert_eq!((flag.as_str(), &session), ("--resume", &pinned));
+            assert_eq!(statuses, Vec::<String>::new());
+        } else {
+            assert_eq!(flag, "--session-id");
+            assert_ne!(session, pinned, "mint a new ID");
+            assert!(statuses[0].contains(NOTHING_TO_RESUME), "{statuses:?}");
+        }
+        assert_eq!(f.s.tasks[0].resume_id.as_ref(), Some(&session));
+    }
+}
+
+/// Resume through a wrapper that sets its own `CLAUDE_CONFIG_DIR`, even if we resolved a
+/// different directory with a `projects` folder and no transcript.
+#[test]
+fn claude_resumes_behind_a_wrapper_that_sets_its_home() {
+    let mut f = ClaudeFleet::new("claude_wrapper");
+    let real = f.dir.join("real");
+    install_claude(&real, &f.dir);
+    install_script(
+        &f.dir.join("bin"),
+        "claude",
+        &format!(
+            "export CLAUDE_CONFIG_DIR='{}'\nexec '{}' \"$@\"",
+            f.dir.join("other").display(),
+            real.display()
+        ),
+    );
+    std::fs::create_dir_all(f.dir.join("home").join("projects").join("-p")).unwrap();
+    f.save_transcript("other");
+
+    f.load(false);
+    let resumed = ("--resume".to_string(), CAP_ID.to_string());
+    assert_eq!(f.finished(1, Lifecycle::Ok), resumed);
+    assert_eq!(f.rerun(), Vec::<String>::new());
+    assert_eq!(f.finished(2, Lifecycle::Ok), resumed);
+}
+
+/// If Claude refuses the ID under one home, keep it for a client with another. Start fresh
+/// only when the user reruns under the home where Claude refused it.
+#[test]
+fn claude_keeps_a_refused_id_for_another_home() {
+    let mut f = ClaudeFleet::new("claude_two_homes");
+    let resumed = ("--resume".to_string(), CAP_ID.to_string());
+    f.save_transcript("home");
+    f.load(false);
+    assert_eq!(f.finished(1, Lifecycle::Ok), resumed);
+
+    f.connect("other");
+    f.rerun();
+    assert_eq!(f.finished(2, Lifecycle::Failed), resumed);
+    f.connect("home");
+    assert_eq!(f.rerun(), Vec::<String>::new());
+    assert_eq!(f.finished(3, Lifecycle::Ok), resumed);
+
+    f.connect("other");
+    f.rerun();
+    assert_eq!(f.finished(4, Lifecycle::Failed), resumed);
+    assert!(f.rerun()[0].contains(NOTHING_TO_RESUME));
+    assert_eq!(f.finished(5, Lifecycle::Ok).0, "--session-id");
+}
+
+/// After loading an ID without a transcript, show Claude's refusal and keep the ID. On the
+/// next rerun, start fresh.
+#[test]
+fn claude_starts_fresh_after_refusing_a_loaded_id() {
+    for stopped in [false, true] {
+        let mut f = ClaudeFleet::new(&format!("claude_refused_{stopped}"));
+        f.load(stopped);
+        if stopped {
+            f.rerun();
+        }
+        let refused = f.finished(1, Lifecycle::Failed);
+        assert_eq!(refused, ("--resume".to_string(), CAP_ID.to_string()));
+        assert_eq!(f.s.tasks[0].current_resume_id().as_deref(), Some(CAP_ID));
+
+        let statuses = f.rerun();
+        assert!(statuses[0].contains(NOTHING_TO_RESUME), "{statuses:?}");
+        let (flag, session) = f.finished(2, Lifecycle::Ok);
+        assert_eq!(flag, "--session-id");
+        assert_ne!(session, CAP_ID);
     }
 }
 
