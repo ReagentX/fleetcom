@@ -2501,14 +2501,19 @@ fn upgrade_relaunches_a_never_prompted_agent_fresh() {
     assert!(!argv[1].contains("--resume"), "{argv:#?}");
 }
 
-/// After `/resume` in a fresh Claude, omp, or agy session, reopen the captured
-/// conversation on upgrade even before a turn. With only Claude's startup hook, start
-/// fresh.
+/// After `/resume` in a fresh Claude, omp, or agy session, pass the captured ID to
+/// `--resume` on upgrade even before the first turn. Keep the ID even if we can't
+/// find the Claude transcript. With only a Claude startup hook, start fresh.
 #[test]
 fn upgrade_resumes_a_conversation_opened_without_a_turn() {
     const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
     let cases = [
         ("claude", crate::testutil::hook_json(OPENED, "resume"), true),
+        (
+            "claude",
+            crate::testutil::hook_json(OPENED, "resume").replace("/dev/null", "/nonexistent.jsonl"),
+            true,
+        ),
         (
             "claude",
             crate::testutil::hook_json(OPENED, "startup"),
@@ -2547,35 +2552,6 @@ fn upgrade_resumes_a_conversation_opened_without_a_turn() {
             assert!(!argv[1].contains("--resume"), "{agent} {n}: {argv:#?}");
         }
     }
-}
-
-/// Even if we resumed a Claude conversation earlier, check for its transcript
-/// again on upgrade. If we confirm it's missing, start with a new ID and report
-/// the fresh start on the status line.
-#[test]
-fn upgrade_starts_fresh_when_the_transcript_is_gone() {
-    const OPENED: &str = "01a0077c-e18e-7000-ae0b-016f4834b6e9";
-    let dir = scratch("upgrade_no_transcript");
-    std::fs::write(
-        dir.join("opened"),
-        crate::testutil::hook_json(OPENED, "resume"),
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.join("claude-home").join("projects").join("-p")).unwrap();
-    let (mut s, id) = stub_fleet(&dir, "claude", None);
-    make_stale(&mut s, &dir, "claude", id);
-    assert!(s.tasks[0].has_conversation(), "premise");
-    assert_eq!(upgrade_statuses(&mut s, id), Vec::<String>::new());
-    let statuses = tick_until_run(&mut s, id, 1);
-    assert_eq!(
-        statuses,
-        vec![format!("upgraded claude; {NOTHING_TO_RESUME}")]
-    );
-
-    let argv = stub_argv(&dir, 2);
-    assert_eq!(argv.len(), 2, "{argv:#?}");
-    assert!(argv[1].starts_with("--session-id "), "{argv:#?}");
-    assert!(!argv[1].contains(OPENED), "{argv:#?}");
 }
 
 /// Confirm staleness with a fresh lookup before terminating. If we can no longer run

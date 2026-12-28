@@ -220,8 +220,9 @@ const UPGRADE_AVAILABLE: &str = "upgrade available";
 /// Refusal unless the run is live, managed, and stale.
 const NO_UPGRADE: &str = "no upgrade available";
 
-/// Report a fresh start when we reject the saved ID in [`Harness::can_resume`].
-const NOTHING_TO_RESUME: &str = "no saved conversation to resume, started fresh";
+/// Include the ID we discard on rerun (see [`Task::nothing_to_resume`]). The user
+/// may still be able to resume the conversation in another project with that ID.
+const STARTED_FRESH: &str = "started fresh, no conversation";
 
 /// Refusal when no launch context is installed.
 const NO_LAUNCH_CONTEXT: &str = "no launch context; reconnect and retry";
@@ -1042,9 +1043,8 @@ impl Supervisor {
 
     /// Spawn a literal command, managed agent, rerun, or session entry. Retain the typed
     /// text or managed program word in `command` for display and persistence. Pass literal
-    /// text to the shell unchanged. Instrument only managed launches. If we confirm
-    /// there's no saved conversation for the requested ID, start fresh. Return the task
-    /// and any notice of a fresh start or reduced instrumentation for the caller to report.
+    /// text to the shell unchanged. Instrument only managed launches. Return the task
+    /// and any notice about reduced instrumentation.
     fn spawn_task(
         &mut self,
         id: u64,
@@ -1068,29 +1068,25 @@ impl Supervisor {
                     ));
                 };
                 let home = harness_home(&env, m.agent);
-                // We can save an ID before the first prompt. Check it at launch so we
-                // cover reruns, upgrades, and tasks loaded from sessions or snapshots.
-                let intent = match &m.intent {
-                    Intent::Resume(id) if !m.agent.can_resume(id, home.as_deref()) => {
-                        notice = Some(NOTHING_TO_RESUME.to_string());
-                        &Intent::Fresh
-                    }
-                    intent => intent,
-                };
                 // Mint an ID only for fresh conversations; reuse the specified ID on
                 // resume.
-                let fresh = match intent {
+                let fresh = match m.intent {
                     Intent::Fresh => harness::uuid_v4(),
                     Intent::Resume(_) => None,
                 };
-                let plan =
-                    harness::plan(m.agent, intent, fresh.as_deref(), &paths, home.as_deref());
+                let plan = harness::plan(
+                    m.agent,
+                    &m.intent,
+                    fresh.as_deref(),
+                    &paths,
+                    home.as_deref(),
+                );
                 env.to_mut().extend(plan.env);
-                notice = plan.notice.or(notice);
+                notice = plan.notice;
                 // Record the file's identity before exec so we can compare it with
                 // the executable we would use for a rerun.
                 let binary = BinaryIdentity::of(&m.binary);
-                let resumed = matches!(intent, Intent::Resume(_));
+                let resumed = matches!(m.intent, Intent::Resume(_));
                 meta = Some((
                     m.agent,
                     home,
@@ -1233,9 +1229,10 @@ impl Supervisor {
     }
 
     /// Rerun a finished or stopped task in place, preserving its ID, tag, group, and
-    /// name. For managed tasks, resolve the binary on the current `PATH` and resume the
-    /// best-known session ID, or start fresh if none is known. For literal tasks, rerun
-    /// the exact text.
+    /// name. For literal tasks, rerun the exact text. For managed tasks, resolve the
+    /// binary on the current `PATH` and try to resume with the ID from
+    /// [`Task::current_resume_id`]. Start fresh if we have no ID or decide to discard
+    /// it (see [`Task::nothing_to_resume`]).
     fn rerun(&mut self, id: u64) {
         let Some(i) = self.index_of(id) else {
             self.status(format!("rerun failed: no task {id}"));
@@ -1255,9 +1252,25 @@ impl Supervisor {
         if self.flagship == Some(id) {
             self.flagship = None;
         }
+        let binary = self.tasks[i]
+            .harness
+            .and_then(|h| self.resolve_binary(h.shape().0));
         // Read the resume ID before retiring the old run and unlinking its capture file.
-        let resume = self.tasks[i].current_resume_id();
-        match self.relaunch(i, resume) {
+        let t = &self.tasks[i];
+        let known = t.current_resume_id();
+        let home = self
+            .launch
+            .as_ref()
+            .zip(t.harness)
+            .and_then(|(launch, h)| harness_home(&launch.env, h));
+        let (discarded, resume) = match known {
+            Some(session) if t.nothing_to_resume(&session, home.as_deref(), binary.as_ref()) => {
+                (Some(session), None)
+            }
+            known => (None, known),
+        };
+        let notice = discarded.map(|session| format!("{STARTED_FRESH} {session}"));
+        match self.relaunch(i, resume).map(|n| n.or(notice)) {
             Ok(Some(notice)) => self.status(format!("task {id}: {notice}")),
             Ok(None) => {}
             Err(RelaunchError::NoLaunchContext) => self.status(NO_LAUNCH_CONTEXT),

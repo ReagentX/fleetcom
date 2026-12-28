@@ -134,7 +134,7 @@ Press `r` to rerun a finished task or start a stopped one. A stopped task is one
 On rerun, `fleetcom` starts the replacement in the same directory with the requesting client's environment:
 
 - **Literal task:** `fleetcom` runs the exact command text again.
-- **Managed agent:** `fleetcom` resolves the binary on the current `PATH` and resumes the captured conversation when an ID is known; see [agent session resume](agent-resume.md).
+- **Managed agent:** We look up the binary on your current `PATH` and try to resume the conversation by ID. You start fresh if we have no ID or if we [discard a Claude ID](agent-resume.md#missing-transcripts).
 - **Stopped managed agent:** `fleetcom` resumes its stored session ID. Binary lookup is deferred until you press `r`, so you can load the session without the agent installed.
 
 On rerun, the task's ID, `◆` tag, group, name, and spawn order are preserved, and its clock and screen are reset. Under lifecycle sorting, the restarted task may be listed in another section. You can also rerun from peek without closing the overlay.

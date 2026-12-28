@@ -264,12 +264,12 @@ pub fn install_codex_root(home: &Path, thread: &str) -> PathBuf {
     )
 }
 
-/// Build the JSON object Claude's `SessionStart` hook receives for session `id`
-/// started from `source`. Omit the newline present in hook stdin; callers that need
-/// the complete capture payload can append it.
+/// Build Claude's `SessionStart` JSON for session `id` and `source`. Use `/dev/null`
+/// for `transcript_path` so we can simulate a saved transcript without creating a
+/// file. To reproduce the hook's stdin, append a newline to the returned JSON.
 pub fn hook_json(id: &str, source: &str) -> String {
     format!(
-        r#"{{"session_id":"{id}","transcript_path":"/t/x.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"{source}"}}"#
+        r#"{{"session_id":"{id}","transcript_path":"/dev/null","cwd":"/w","hook_event_name":"SessionStart","source":"{source}"}}"#
     )
 }
 

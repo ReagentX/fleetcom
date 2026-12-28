@@ -317,6 +317,46 @@ impl Task {
                 .is_some_and(|(h, payload)| h.opened_conversation(&payload, p.pid()))
     }
 
+    /// Decide whether to discard `id` on rerun. Return `true` in either case below.
+    ///
+    /// - We captured `id`, saw no conversation, and confirmed a missing transcript at
+    ///   the reported path.
+    /// - We read no capture data and identified a refusal to resume `id` from the exit
+    ///   code and final screen. Count the refusal only if we can identify the same
+    ///   `binary` and have the same `home` for both launches. The user may still be able
+    ///   to resume with another `claude` on `PATH` or a different configuration directory.
+    ///
+    /// For a stopped task, return `false` because we have no run to check.
+    pub fn nothing_to_resume(
+        &self,
+        id: &str,
+        home: Option<&Path>,
+        binary: Option<&crate::harness::BinaryIdentity>,
+    ) -> bool {
+        let (Some(h), Some(p)) = (self.harness, &self.process) else {
+            return false;
+        };
+        let payload = p
+            .capture_file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        if let Some(reported) = h.parse_capture(&payload, p.pid()) {
+            return reported == id
+                && !self.has_conversation()
+                && h.transcript_missing(&payload, p.pid());
+        }
+        // If the user launched Claude as a child of a wrapper, we reject the hook
+        // payload for a PID mismatch. We could still see a quoted error in that
+        // session, so check the screen only when we read no payload at all.
+        payload.is_empty()
+            && p.harness_home.as_deref() == home
+            && binary.is_some()
+            && p.binary.as_ref() == binary
+            && p.exit_code
+                .is_some_and(|code| h.refused_resume(id, code, &p.parser.lock().live_rows()))
+    }
+
     /// Resolve the dashboard preview through the provenance cascade under
     /// the grid lock (see [`crate::preview`]). Use the caller's tick instant
     /// `now` for every task in a snapshot. For a stopped task, return an empty,

@@ -51,8 +51,8 @@ pub const BINARY_ENV: &str = "FLEETCOM_BINARY";
 pub trait Harness: Sync {
     /// Resolve the configuration root from the launch environment. For Codex, use it
     /// to read the notify route from `config.toml` and validate captures against
-    /// rollouts. For Claude, check `projects/` for transcripts and `sessions/` for
-    /// live registry records. Return `None` if we don't need a configuration directory.
+    /// rollouts. For Claude, read live registry records from `sessions/`. Return
+    /// `None` if we don't need a configuration directory.
     fn resolve_home(&self, _env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
         None
     }
@@ -90,11 +90,17 @@ pub trait Harness: Sync {
         false
     }
 
-    /// Return `false` only if we can rule out a saved conversation for `id` under
-    /// `home`. We then discard the ID and start fresh. Otherwise, return `true`
-    /// (the default) so we try to resume even if we couldn't complete the lookup.
-    fn can_resume(&self, _id: &str, _home: Option<&Path>) -> bool {
-        true
+    /// Validate `payload` against `pid` as in [`parse_capture`](Self::parse_capture).
+    /// Return `true` only if we can confirm a missing transcript at the reported path.
+    /// Default to `false`.
+    fn transcript_missing(&self, _payload: &str, _pid: Option<u32>) -> bool {
+        false
+    }
+
+    /// Check the exit `code` and final screen (`rows`) for a refusal to resume `id`.
+    /// Default to `false` to keep the ID.
+    fn refused_resume(&self, _id: &str, _code: i32, _rows: &[String]) -> bool {
+        false
     }
 
     /// Read the current session ID from the tool's on-disk registry. `pid`,

@@ -22,7 +22,7 @@ Press `r` on a finished managed task to rerun it with the same task ID, tag, gro
 
 Without a conversation ID, you start fresh on rerun or reload. For example, you won't have an ID if you save a new `omp` task before the first turn or a new `agy` task before the first prompt. In `codex`, we may have no ID if we cannot chain the configured notifier.
 
-In `claude`, you can save an ID before you send your first prompt. You'll still start fresh if we confirm that you have [no transcript for that ID](#missing-transcripts).
+In `claude`, you can save [an ID without a transcript](#missing-transcripts) before sending your first prompt.
 
 ## Process identity
 
@@ -80,9 +80,14 @@ To resume, `fleetcom` passes `--resume <uuid>` followed by `--settings`. Two key
 
 We assign an ID when you launch a new Claude session, but you won't have a transcript until you send your first prompt. If you run `claude --resume <uuid>` without a transcript for that ID, you'll get "No conversation found" and exit status 1.
 
-When you rerun or upgrade a task, load a session, or restore a recovery snapshot, we look for `<claude-home>/projects/*/<uuid>.jsonl` before passing `--resume` to Claude. If we check every project and find no transcript, we start a fresh conversation with a new ID. You'll see `no saved conversation to resume, started fresh` on the status line.
+When you press `r`, we discard the saved ID and start fresh in two cases.
 
-If we can't determine an absolute path to the Claude home directory, list `projects`, or check a project for the transcript, we pass the original ID to Claude.
+- **Missing transcript.** We received a `SessionStart` payload for the ID but saw no conversation during the last run. On rerun, we found no file at the absolute path in `transcript_path`. If we can't check that path, we keep the ID.
+- **Failed resume.** We received no `SessionStart` payload during the last run. We got exit status 1 and saw `No conversation found with session ID: <uuid>` on the final screen. We start fresh only if you rerun with the same Claude home directory and the same `claude` binary.
+
+In either case, we assign a new ID and show the old one on the status line as `started fresh, no conversation <uuid>`. You can also get "No conversation found" in the wrong project, so you may still be able to resume with the old ID in the original project.
+
+Otherwise, we try the saved ID and keep it even after a failed resume. For example, when you load a session or restore a recovery snapshot, we have no previous run to check. If you quit before sending a prompt, you'll see a failed task with "No conversation found". Press `r` with the same home and binary to start fresh.
 
 #### Agent view is disabled
 
@@ -153,6 +158,8 @@ For an unknown ID, we received "No conversation found with session ID: …" with
 
 - We ended sessions before sending a prompt, once with `SIGTERM` and once with `/exit`. In both cases, we found no transcript. When we tried to resume, we got "No conversation found" and exit status 1.
 - After `/clear`, we found a transcript under the new ID and resumed the conversation without sending another prompt.
+- We received the transcript path in the `SessionStart` payload before the first write to that path. When we set `CLAUDE_CONFIG_DIR` in a wrapper script, we received a path under that directory.
+- On a failed resume with an unknown ID, we received no `SessionStart` payload. At 50 columns, we saw a line break just before the ID.
 
 ### `codex`
 
@@ -434,12 +441,13 @@ Implement `Harness` in [`src/harness/mod.rs`](../src/harness/mod.rs) for each to
 - `overlay`: return the argv elements to append after conversation selection, the environment entries, and any launch notice. Pass the elements directly to the binary, and report the notice through the supervisor after a successful spawn.
 - `parse_capture`: read an ID from the capture file's contents. The task leader's PID is supplied; when other processes can reach the capture channel, use it to refuse a payload that the task's own process did not write.
 - `live_session_id`: read the ID published on disk for a live session. Return `None` by default when no registry is available.
-- `can_resume`: return `false` only if you can rule out a saved conversation for the ID. We then discard the ID and start fresh. Otherwise, return `true` (the default) to try resuming with the original ID.
-- `resolve_home`: locate the configuration directory for instrumentation, capture parsing, transcript checks, or registry lookups. Return `None` by default.
+- `transcript_missing`: validate the capture against the task leader's PID. Return `true` only if you can confirm a missing transcript at the reported path. We discard the ID on rerun only if we also saw no conversation in that run. Return `false` by default.
+- `refused_resume`: check the exit code and final screen for a refusal to resume the requested ID. We skip this check if we read any capture data, even an invalid payload, or if we cannot verify the same home and binary on rerun. Return `true` to discard the ID and start fresh. Return `false` by default.
+- `resolve_home`: locate the configuration directory for instrumentation, capture parsing, or registry lookups. Return `None` by default.
 
 Pass the launch environment to `resolve_home`. For Claude and Codex, check the explicit override first, then the tool's dot directory under `$HOME`. Store the resolved path with the task so you can look up Claude registry records and Codex rollouts under the launch-time home after a reconnect.
 
-Without an override or `$HOME`, use the supervisor's platform home for those lookups and for Codex configuration. In that case, skip the Claude transcript check and pass the original ID to Claude.
+Without an override or `$HOME`, use the supervisor's platform home for those lookups and for Codex configuration.
 
 For Grok, omp, and agy, skip home resolution and pass the environment through unchanged.
 
@@ -451,5 +459,5 @@ For Grok, omp, and agy, skip home resolution and pass the environment through un
 | `FLEETCOM_CAPTURE_FILE` | Per-run capture file used by the injected hook, notifier, extension module, or title command. |
 | `FLEETCOM_NOTIFY_CHAIN` | Newline-joined argv for the configured Codex notifier; empty when none is active. |
 | `FLEETCOM_BINARY` | Path to the daemon executable for validation through `--codex-notify-v1` in the notifier or `--agy-state-v1` in the title command. Omit this override without a usable executable. |
-| `CLAUDE_CONFIG_DIR` | Claude home directory (`$HOME/.claude` by default) for registry records (`sessions/<pid>.json`) and transcripts (`projects/*/<uuid>.jsonl`). |
+| `CLAUDE_CONFIG_DIR` | Claude home directory (`$HOME/.claude` by default) for registry records (`sessions/<pid>.json`). After a [failed resume](#missing-transcripts), we compare the home directory and binary with those of the previous run. |
 | `CODEX_HOME` | Codex home holding `config.toml` for notify routing and the `sessions/` rollouts; defaults to `$HOME/.codex`. |
