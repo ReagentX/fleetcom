@@ -1005,10 +1005,12 @@ impl Supervisor {
     }
 
     /// Path-valued env override from the installed launch context; `None`
-    /// when no context is installed or the key is absent.
+    /// when no context is installed, or the key is absent or empty. An empty
+    /// `FLEETCOM_RUNTIME_DIR` is refused in the client before it connects, so only
+    /// other keys arrive empty.
     fn launch_env_path(&self, key: &str) -> Option<PathBuf> {
         let ctx = self.launch.as_ref()?;
-        env_get(&ctx.env, key).map(PathBuf::from)
+        env_get(&ctx.env, key).and_then(path::from_env_value)
     }
 
     /// Install capture assets for the current launch context. Resolve a relative
@@ -1466,8 +1468,8 @@ impl Supervisor {
         cfg
     }
 
-    /// Session-recipe root for this connection: `FLEETCOM_CONFIG_DIR` from the
-    /// installed launch context's env, else this process's [`session::sessions_dir`].
+    /// Session-recipe root for this connection: a nonempty `FLEETCOM_CONFIG_DIR` from
+    /// the installed launch context's env, else this process's [`session::sessions_dir`].
     /// Prefer the launch context because the daemon's own env is frozen from whichever
     /// client first autostarted it, so save, load, and list must all read the
     /// *connecting* client's override. A client whose `HOME` alone differs still falls

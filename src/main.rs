@@ -259,6 +259,8 @@ fn run() -> io::Result<()> {
         }
     };
 
+    daemon::check_runtime_dir()?;
+
     // The interactive client requires stdout for terminal frames. Headless
     // and informational modes return before this check.
     if !io::stdout().is_terminal() {

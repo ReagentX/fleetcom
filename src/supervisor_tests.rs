@@ -1705,6 +1705,24 @@ fn load_skips_over_length_commands() {
     );
 }
 
+/// An empty `FLEETCOM_CONFIG_DIR` in the launch context counts as unset. An empty
+/// `FLEETCOM_RUNTIME_DIR` is refused in the client, so none arrives here. Check only
+/// the resolved value: past it, the fallback is the user's real session directory.
+#[test]
+fn an_empty_config_dir_in_the_launch_context_counts_as_unset() {
+    let resolve = |value: &str| {
+        sup_ctx(LaunchContext {
+            env: vec![(session::FLEETCOM_CONFIG_DIR.into(), value.into())],
+            cwd: here(),
+        })
+        .launch_env_path(session::FLEETCOM_CONFIG_DIR)
+    };
+    assert_eq!(resolve(""), None);
+    for kept in ["/abs", "rel", " "] {
+        assert_eq!(resolve(kept), Some(PathBuf::from(kept)));
+    }
+}
+
 /// Spawns inherit only the installed launch-context environment.
 #[test]
 fn spawn_uses_the_launch_context_env_not_the_process_env() {

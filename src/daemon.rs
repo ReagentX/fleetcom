@@ -44,6 +44,7 @@ use nix::{
 use crate::{
     core::{LoopExit, Wake, run_loop},
     frame::{MAX_FRAME, SEND_TIMEOUT, read_frame, write_frame},
+    path,
     protocol::{
         Command, Event, FLEETCOM_RUNTIME_DIR, LaunchContext, PROTOCOL_VERSION, decode_command,
         decode_event, decode_hello, encode_event, encode_hello, hello_version,
@@ -64,8 +65,8 @@ const HELLO_PROBE: Duration = Duration::from_secs(1);
 /// at an isolated temp dir); else `$XDG_RUNTIME_DIR/fleetcom` (per-user on
 /// Linux); else `$TMPDIR/fleetcom-$uid`, the macOS path, where `$TMPDIR` is
 /// already per-user and the uid suffix covers a shared `/tmp` on an XDG-less
-/// Linux.
-fn runtime_dir() -> PathBuf {
+/// Linux. An empty `FLEETCOM_RUNTIME_DIR` is an error.
+fn runtime_dir() -> io::Result<PathBuf> {
     resolve_runtime_dir(
         std::env::var(FLEETCOM_RUNTIME_DIR).ok(),
         std::env::var("XDG_RUNTIME_DIR").ok(),
@@ -74,23 +75,44 @@ fn runtime_dir() -> PathBuf {
     )
 }
 
+/// Refuse an empty `FLEETCOM_RUNTIME_DIR` before the client starts. With
+/// `--foreground`, this is the only check: no daemon is used, so the directory is
+/// never resolved. In the default mode, the same error would otherwise be reported
+/// as a failure to reach the daemon.
+pub fn check_runtime_dir() -> io::Result<()> {
+    runtime_dir().map(drop)
+}
+
 /// Socket/lock resolver: override verbatim, else nonempty
-/// `$XDG_RUNTIME_DIR/fleetcom`, else `$TMPDIR/fleetcom-$uid`.
+/// `$XDG_RUNTIME_DIR/fleetcom`, else `<tmp>/fleetcom-<uid>`, with `/tmp` for an
+/// empty `tmp`.
+///
+/// Refuse an empty override instead of falling back. The variable is set to keep
+/// a daemon apart from the default one, and an empty value usually comes from an
+/// undefined variable in a script. With a fallback, that script would reach the
+/// default daemon, and `--kill` would end every task there.
 fn resolve_runtime_dir(
     override_dir: Option<String>,
     xdg: Option<String>,
     tmp: &Path,
     uid: u32,
-) -> PathBuf {
+) -> io::Result<PathBuf> {
     if let Some(d) = override_dir {
-        return PathBuf::from(d);
+        return path::from_env_value(d).ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{FLEETCOM_RUNTIME_DIR} is empty; unset it or set it to a directory"),
+            )
+        });
     }
-    if let Some(d) = xdg
-        && !d.is_empty()
-    {
-        return PathBuf::from(d).join("fleetcom");
+    if let Some(d) = xdg.and_then(path::from_env_value) {
+        return Ok(d.join("fleetcom"));
     }
-    tmp.join(format!("fleetcom-{uid}"))
+    // `std::env::temp_dir` returns an empty `TMPDIR` as is. Joined to it, the
+    // directory would be relative: one daemon per launch directory, and a `--kill`
+    // from any other directory would miss it.
+    let tmp = path::from_env_value(tmp).unwrap_or_else(|| PathBuf::from("/tmp"));
+    Ok(tmp.join(format!("fleetcom-{uid}")))
 }
 
 /// Use these names for the runtime socket, lock, and log files. See
@@ -301,7 +323,7 @@ pub fn connect_ready_bounded() -> io::Result<UnixStream> {
 
 /// Connect to the daemon or start one, then wait up to one second for its socket.
 fn connect_or_autostart() -> io::Result<(UnixStream, DaemonOrigin)> {
-    connect_or_autostart_in(&runtime_dir())
+    connect_or_autostart_in(&runtime_dir()?)
 }
 
 /// Validate `dir`, connect or autostart, and report which path succeeded.
@@ -371,7 +393,7 @@ fn no_daemon() -> io::Result<()> {
 /// usable PID is an error: the daemon may be between lock acquisition and PID
 /// publication, so a missing PID does not establish that no daemon is running.
 pub fn run_kill() -> io::Result<()> {
-    run_kill_in(&runtime_dir())
+    run_kill_in(&runtime_dir()?)
 }
 
 /// Run the `--kill` operation against an explicit runtime directory.
@@ -441,7 +463,7 @@ fn run_kill_in(dir: &Path) -> io::Result<()> {
 /// until an explicit shutdown. The supervisor is created once and persists across
 /// reconnects: tasks outlive any single client.
 pub fn run_daemon() -> io::Result<()> {
-    let dir = runtime_dir();
+    let dir = runtime_dir()?;
     ensure_runtime_dir(&dir)?; // private 0700 directory
     let path = dir.join(SOCKET_FILE);
 
@@ -766,32 +788,51 @@ mod tests {
         assert!(!transient_accept_error(&io::Error::other("no raw errno")));
     }
 
-    /// All three resolver branches, driven directly: CI sets neither
+    /// Every resolver branch, driven directly: CI sets neither
     /// `FLEETCOM_RUNTIME_DIR` (outside tests) nor `XDG_RUNTIME_DIR`, so going
     /// through the env-reading wrapper would leave the lower branches
     /// permanently unexecuted on both platforms.
     #[test]
     fn runtime_dir_resolution_order() {
-        let tmp = PathBuf::from("/tmpdir");
-        // Prefer the explicit override over all other sources.
-        assert_eq!(
-            resolve_runtime_dir(Some("/override".into()), Some("/xdg".into()), &tmp, 501),
-            PathBuf::from("/override")
-        );
+        let resolve = |override_dir: Option<&str>, xdg: Option<&str>, tmp: &str| {
+            resolve_runtime_dir(
+                override_dir.map(str::to_string),
+                xdg.map(str::to_string),
+                Path::new(tmp),
+                501,
+            )
+        };
+        // Prefer the explicit override over all other sources. Keep it verbatim,
+        // relative paths and whitespace included.
+        for kept in ["/override", "rel", " "] {
+            assert_eq!(
+                resolve(Some(kept), Some("/xdg"), "/tmpdir").unwrap(),
+                PathBuf::from(kept)
+            );
+        }
+        // Refuse an empty override, whatever the fallback would have been.
+        for xdg in [None, Some("/xdg")] {
+            let err = resolve(Some(""), xdg, "/tmpdir").unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+            assert!(err.to_string().contains(FLEETCOM_RUNTIME_DIR), "{err}");
+        }
         // XDG next, namespaced.
         assert_eq!(
-            resolve_runtime_dir(None, Some("/run/user/501".into()), &tmp, 501),
+            resolve(None, Some("/run/user/501"), "/tmpdir").unwrap(),
             PathBuf::from("/run/user/501/fleetcom")
         );
-        // An *empty* XDG value is unset in spirit: fall through.
+        // The uid-suffixed tmp fallback (the macOS steady state). An empty XDG
+        // value counts as unset.
+        for xdg in [None, Some("")] {
+            assert_eq!(
+                resolve(None, xdg, "/tmpdir").unwrap(),
+                PathBuf::from("/tmpdir/fleetcom-501")
+            );
+        }
+        // An empty tmp would leave the fallback relative.
         assert_eq!(
-            resolve_runtime_dir(None, Some(String::new()), &tmp, 501),
-            PathBuf::from("/tmpdir/fleetcom-501")
-        );
-        // The uid-suffixed tmp fallback (the macOS steady state).
-        assert_eq!(
-            resolve_runtime_dir(None, None, &tmp, 42),
-            PathBuf::from("/tmpdir/fleetcom-42")
+            resolve(None, None, "").unwrap(),
+            PathBuf::from("/tmp/fleetcom-501")
         );
     }
 

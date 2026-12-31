@@ -48,9 +48,11 @@ The daemon writes its PID to the lock file so that `--kill` can signal it withou
 
 | Order | Condition | Path |
 | -- | -- | -- |
-| 1 | `FLEETCOM_RUNTIME_DIR` is set | `$FLEETCOM_RUNTIME_DIR` (verbatim) |
+| 1 | `FLEETCOM_RUNTIME_DIR` is set | `$FLEETCOM_RUNTIME_DIR` (verbatim); an empty value is refused |
 | 2 | `$XDG_RUNTIME_DIR` is set and non-empty | `$XDG_RUNTIME_DIR/fleetcom` |
-| 3 | otherwise | `$TMPDIR/fleetcom-$uid` |
+| 3 | otherwise | `$TMPDIR/fleetcom-$uid`, or `/tmp/fleetcom-$uid` if `$TMPDIR` is empty |
+
+Set `FLEETCOM_RUNTIME_DIR` to keep a daemon apart from the default one. If the value is empty, `fleetcom` exits with an error, including with `--foreground`, `--daemon`, and `--kill`. No fallback is used, because `--kill` would then end every task in the default daemon.
 
 `$XDG_RUNTIME_DIR` is honored on every supported platform. On macOS, `$TMPDIR` is already per-user. With the `$uid` suffix, users are also separated when the fallback path is beneath a shared `/tmp`.
 
@@ -60,7 +62,7 @@ Saved sessions are stored in a `sessions/` subdirectory, as one `.json` file per
 
 | Order | Condition | Path |
 | -- | -- | -- |
-| 1 | `FLEETCOM_CONFIG_DIR` is set | `$FLEETCOM_CONFIG_DIR/sessions` |
+| 1 | `FLEETCOM_CONFIG_DIR` is set and non-empty | `$FLEETCOM_CONFIG_DIR/sessions` |
 | 2 | Linux | `${XDG_CONFIG_HOME:-~/.config}/fleetcom/sessions` |
 | 2 | macOS | `~/Library/Application Support/fleetcom/sessions` |
 
