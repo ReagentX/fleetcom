@@ -1,48 +1,50 @@
-//! Fit a one-line bar to the terminal by priority: shorten or drop whole
-//! elements in a fixed order instead of cutting the line from the right.
+//! Fit a bar on one line. Shorten or omit elements in priority order before
+//! truncating the line from the right.
 
 use unicode_width::UnicodeWidthStr;
 
 use crate::format::truncate;
 
-/// Columns kept for the elastic element before the shed list applies. A
-/// narrower title is kept whole.
+/// Reserve this many columns for the elastic element before shortening or
+/// omitting other elements. Reserve only the actual width for shorter text.
 const ELASTIC_FLOOR: usize = 12;
 
 /// One part of a bar.
 pub struct Element<K> {
-    /// Name of the element in the shed list and in the result of [`fit`].
+    /// Key for this element in `shed` and in the output of [`fit`].
     pub key: K,
-    /// Gap before the element, left out when the element is the first visible
-    /// one. Begin and end it with a space: `str` widths then add up, whatever
-    /// the texts on either side contain.
+    /// Separator to draw before this element unless we draw it first. Start
+    /// and end the separator with a space so we can measure adjacent strings
+    /// independently and add their display widths.
     pub sep: &'static str,
-    /// Texts for the element, longest first. Leave empty to omit the element.
+    /// Alternative labels, longest first. Leave empty to omit this element.
     pub forms: Vec<String>,
 }
 
-/// Fit `elements`, given in display order, into `width` columns. Return the
-/// text to draw for each visible element, its gap included, in display order.
-/// The total never exceeds `width`.
+/// Fit `elements` into at most `width` columns. Return each visible element's
+/// key and text in display order. Include the separator in the text of every
+/// element except the first.
 ///
-/// While the bar is too wide:
-/// 1. Shorten the `elastic` element with `…`, down to `ELASTIC_FLOOR`.
-/// 2. Take the steps of `shed` in order. In each step, move one element to its
-///    next form, or remove it after its last. Name an element once per step. A
-///    step for an element that is already gone changes nothing.
-/// 3. Cut what is left from the right with `…`.
+/// To make room, take these steps in order. Stop as soon as we can draw the
+/// bar within `width` columns.
 ///
-/// Stop at the first step where the bar fits, and give the free columns to the
-/// elastic element only. If we skipped a step or restored a smaller element to
-/// fill a gap, an element could vanish and return as the terminal widens.
+/// 1. Shorten the `elastic` element with `…` down to `ELASTIC_FLOOR` columns.
+/// 2. For each key in `shed`, use the next shorter form of that element or
+///    remove it after its last form. Repeat a key for each step. Ignore keys
+///    for absent elements.
+/// 3. Truncate the remaining text from the right with `…`.
+///
+/// Give any spare columns to the elastic element. If we skipped steps or
+/// restored smaller elements to fill gaps, we could hide an element as the
+/// user widens the terminal.
 pub fn fit<K: Copy + PartialEq>(
     mut elements: Vec<Element<K>>,
     shed: &[K],
     elastic: Option<K>,
     width: usize,
 ) -> Vec<(K, String)> {
-    // Measure the text as drawn. In `truncate`, control characters become
-    // spaces: "\r\n" is one column before that and two after.
+    // Replace controls before measuring. We count "\r\n" as one column but
+    // print two spaces for it.
     for form in elements.iter_mut().flat_map(|e| &mut e.forms) {
         *form = truncate(form, usize::MAX);
     }
@@ -71,8 +73,8 @@ pub fn fit<K: Copy + PartialEq>(
         text.insert_str(0, gap(i, e));
         let whole = text.width();
         if whole > room {
-            // End at the first cut: with a wide character dropped, one column
-            // can stay free, and the next element must not start there.
+            // Stop at the first cut. After dropping a wide character, we
+            // may have a spare column. Leave it blank.
             pieces.push((e.key, truncate(&text, room)));
             break;
         }
@@ -108,7 +110,7 @@ fn gap<K>(i: usize, e: &Element<K>) -> &'static str {
 mod tests {
     use super::*;
 
-    /// Build an element named by its first character.
+    /// Use the first character of the longest form as the key.
     fn element(sep: &'static str, forms: &[&str]) -> Element<char> {
         Element {
             key: forms[0].chars().next().unwrap(),
@@ -148,7 +150,7 @@ mod tests {
         }
     }
 
-    /// Take other steps between two steps of one element.
+    /// Shorten the grouping strip, drop the name, then drop the strip.
     #[test]
     fn steps_of_one_element_can_be_apart_in_the_list() {
         let bar = || {
@@ -168,8 +170,8 @@ mod tests {
         }
     }
 
-    /// Take the first step even where the second would be enough, and leave the
-    /// free columns unused.
+    /// Drop `a` before `big element`, even at widths where we could keep `a`
+    /// by dropping only `big element`.
     #[test]
     fn shedding_never_skips_a_step_or_restores_an_element() {
         let bar = || {
@@ -181,7 +183,7 @@ mod tests {
         };
         assert_eq!(line(bar(), "ab", 18), "keep a big element");
         assert_eq!(line(bar(), "ab", 17), "keep big element");
-        // "keep a" needs 6 columns.
+        // Even at six columns, don't restore `a` to fill the gap.
         assert_eq!(line(bar(), "ab", 15), "keep");
         assert_eq!(line(bar(), "ab", 6), "keep");
     }
@@ -206,7 +208,7 @@ mod tests {
         assert_eq!(line(bar(), "xaaab", 5), "keep");
     }
 
-    /// Leave out the gap of whichever element comes first, and no other.
+    /// Omit the separator only before the first visible element.
     #[test]
     fn the_first_visible_element_has_no_gap() {
         let bar = || {
@@ -221,7 +223,7 @@ mod tests {
         assert_eq!(line(bar(), "fs", 13), "third");
     }
 
-    /// Return each text under the key of its element, gap included.
+    /// Return each element's key with its text, including the separator.
     #[test]
     fn pieces_carry_the_key_of_their_element() {
         let bar = vec![
@@ -235,8 +237,8 @@ mod tests {
         );
     }
 
-    /// Shorten the elastic element first, to 12 columns. Then take the steps,
-    /// and return the freed columns to it.
+    /// Shorten the title to 12 columns before dropping the hint. Then use the
+    /// space we freed to show more of the title.
     #[test]
     fn the_elastic_element_gives_up_width_first_and_gets_it_back() {
         let fitted = |title: &str, width| {
@@ -260,13 +262,13 @@ mod tests {
         ] {
             assert_eq!(fitted(long, width), want, "width {width}");
         }
-        // A title under 12 columns is never shortened.
+        // Keep a short title whole or drop it entirely.
         assert_eq!(fitted("a title", 19), "[tag] a title  hint");
         assert_eq!(fitted("a title", 18), "[tag] a title");
         assert_eq!(fitted("a title", 12), "[tag]");
     }
 
-    /// Cut the last element only when no step is left.
+    /// Truncate the last element only after exhausting `shed`.
     #[test]
     fn the_last_element_is_cut_when_wider_than_the_bar() {
         let bar = || vec![element("", &["tag"]), element("  ", &["message"])];
@@ -282,18 +284,18 @@ mod tests {
         }
     }
 
-    /// With several elements left after the last step, cut the line from the
-    /// right. Start nothing after the cut, even with a column free.
+    /// With several elements left after the last step, truncate at the right
+    /// edge. Leave any spare column blank.
     #[test]
     fn what_is_left_after_the_last_step_is_cut_from_the_right() {
         let bar = || vec![element("", &["日本語"]), element(" ", &["b"])];
         assert_eq!(line(bar(), "", 8), "日本語 b");
         assert_eq!(line(bar(), "", 7), "日本語…");
-        // 日 and `…` take three of the four columns.
+        // Use three columns for `日…` and leave the fourth blank.
         assert_eq!(line(bar(), "", 4), "日…");
     }
 
-    /// Count "\r\n" as the two spaces drawn for it, not as one column.
+    /// Measure `\r\n` as two spaces after replacing control characters.
     #[test]
     fn control_characters_are_measured_as_drawn() {
         let bar = || vec![element("", &["tag"]), element(" ", &["a\r\nb"])];
@@ -301,8 +303,8 @@ mod tests {
         assert_eq!(line(bar(), "t", 7), "a  b");
     }
 
-    /// Stay within every width for texts whose `str` width differs from the
-    /// character count and from the sum of character widths.
+    /// Check the width of the complete line. With some Unicode sequences, we
+    /// can miscount columns by counting characters or summing their widths.
     #[test]
     fn the_total_never_exceeds_the_width() {
         let texts = [

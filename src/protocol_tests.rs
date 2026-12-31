@@ -577,8 +577,8 @@ fn tasks_frame_upgrade_key_is_optional_text() {
     }
 }
 
-/// Each lifecycle preserves its optional ages and omits the inapplicable ones: the
-/// two live ages once finished, and the exit age while live.
+/// Round-trip each state with and without its optional ages. Omit the exit age
+/// for live tasks and both live ages for finished tasks.
 #[test]
 fn lifecycle_and_age_fields_round_trip() {
     for lifecycle in [
@@ -623,8 +623,8 @@ fn lifecycle_and_age_fields_round_trip() {
     }
 }
 
-/// Round-trip a stopped task without ages: omit `active_ms` and decode it as
-/// `None`. Decode a present `active_ms` as `Some`.
+/// Omit all ages for a stopped task. When decoding `active_ms`, distinguish
+/// an omitted field (`None`) from an explicit zero (`Some(Duration::ZERO)`).
 #[test]
 fn stopped_round_trips_without_an_age() {
     let stopped = Event::Tasks(vec![TaskView {

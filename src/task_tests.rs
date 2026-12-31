@@ -82,7 +82,7 @@ fn nonzero_exit_is_recorded() {
     t.process.as_mut().unwrap().terminate();
 }
 
-/// The state and age drawn for a live run with record `a`, as `(idle, age)`.
+/// Return `(idle, age)` for the dashboard at `now`.
 fn shown(a: &Activity, now: Instant) -> (bool, Duration) {
     if a.idle(now) {
         (true, a.quiet_for(now))
@@ -96,7 +96,7 @@ fn lifecycle(p: &Process, now: Instant) -> Lifecycle {
     p.status(now).lifecycle
 }
 
-/// Everything `a` says about activity, without the redraw window.
+/// Return the two activity timestamps without the redraw deadline.
 fn recorded(a: &Activity) -> (Instant, Instant) {
     (a.stretch_start, a.last_output)
 }
@@ -104,8 +104,8 @@ fn recorded(a: &Activity) -> (Instant, Instant) {
 /// The smallest step past a boundary.
 const TICK: Duration = Duration::from_nanos(1);
 
-/// Steady output is one stretch: from launch for a build, and from the first
-/// output of the turn for an agent opened three days before.
+/// Measure a continuous build from launch. For an agent idle for three days,
+/// measure the new turn from its first output.
 #[test]
 fn active_age_is_measured_from_the_start_of_the_stretch() {
     let launch = Instant::now();
@@ -129,8 +129,8 @@ fn active_age_is_measured_from_the_start_of_the_stretch() {
     assert_eq!(shown(&agent, now), (false, Duration::from_mins(5)));
 }
 
-/// A print every 60 s counts from 0 s to 59 s and starts again. The hand-over from
-/// Active to Idle is continuous: both ages are measured from the same print.
+/// Print once a minute and expect ages from 0 s through 59 s. Across the
+/// transition to Idle, measure both ages from the same print.
 #[test]
 fn a_periodic_print_counts_up_and_starts_again() {
     let launch = Instant::now();
@@ -150,7 +150,7 @@ fn a_periodic_print_counts_up_and_starts_again() {
     }
 }
 
-/// Only a gap of more than `IDLE_AFTER` ends a stretch.
+/// Start a new stretch only after more than `IDLE_AFTER` without output.
 #[test]
 fn a_stretch_ends_only_after_the_idle_threshold() {
     let launch = Instant::now();
@@ -164,9 +164,9 @@ fn a_stretch_ends_only_after_the_idle_threshold() {
     assert_eq!(recorded(&a), (past, past));
 }
 
-/// Redraws leave an idle task idle, with its age running on from the last real
-/// output. The window includes its last instant; the first output after it is work
-/// and starts a stretch, whether or not that work began inside the window.
+/// Keep an idle task idle through the last instant of the redraw window.
+/// Measure quiet time from the last output before the resize. Start a new
+/// stretch on the first output after the window, even for work begun earlier.
 #[test]
 fn a_redraw_changes_neither_the_state_nor_the_age_of_an_idle_task() {
     let launch = Instant::now();
@@ -194,8 +194,8 @@ fn a_redraw_changes_neither_the_state_nor_the_age_of_an_idle_task() {
     assert_eq!(shown(&a, work), (false, Duration::ZERO));
 }
 
-/// Drag a window edge for 15 s, resizing every 500 ms, while a task prints every
-/// 200 ms. It stays Active throughout and its stretch keeps its start.
+/// Simulate a 15 s drag with a resize every 500 ms and output every 200 ms.
+/// Expect `Active` throughout and measure age from launch.
 #[test]
 fn a_drag_does_not_interrupt_a_working_task() {
     let launch = Instant::now();
@@ -213,8 +213,8 @@ fn a_drag_does_not_interrupt_a_working_task() {
     }
 }
 
-/// Gaps shorter than the threshold never read as idle, with a resize 0.5 s before
-/// one of the prints: that print counts, so it does not join two gaps into one.
+/// Resize 500 ms before a print. If we skip that print, we combine two 6 s
+/// or 9 s pauses and incorrectly report `Idle`.
 #[test]
 fn sub_window_quiet_gaps_never_read_as_idle() {
     for gap in [6_000, 9_000] {
@@ -233,8 +233,8 @@ fn sub_window_quiet_gaps_never_read_as_idle() {
     }
 }
 
-/// Drag a window edge for 15 s over an idle task that redraws at every step. It
-/// stays Idle and its age runs on from the last real output.
+/// Simulate a 15 s drag with a redraw after each resize. Keep the task `Idle`
+/// and measure quiet time from the last output before the drag.
 #[test]
 fn a_drag_does_not_wake_an_idle_task() {
     let launch = Instant::now();
@@ -250,9 +250,9 @@ fn a_drag_does_not_wake_an_idle_task() {
     }
 }
 
-/// Whether output counts is decided when it arrives, not when the window opens.
-/// Cross the idle threshold inside the window: output counts up to the threshold,
-/// and after it only once the window has closed.
+/// Resize 500 ms before the idle threshold. Check for idleness at each read.
+/// Count output through the threshold, then ignore it through the end of the
+/// redraw window.
 #[test]
 fn an_open_window_ignores_output_only_past_the_idle_threshold() {
     let launch = Instant::now();
@@ -275,9 +275,9 @@ fn an_open_window_ignores_output_only_past_the_idle_threshold() {
     assert_eq!(recorded(&a), (work, work));
 }
 
-/// Accepted: a task that went quiet less than `IDLE_AFTER` before a resize counts its
-/// redraw as output. It stays Active longer, and its idle age is measured from the
-/// redraw. During a drag each redraw counts in turn, because the task never turns idle.
+/// Resize after 9 s of silence. Since we receive the redraw before the idle
+/// threshold, we measure quiet time from the redraw. During a drag, we restart
+/// the timer on every redraw and keep reporting `Active`.
 #[test]
 fn a_redraw_counts_while_the_task_is_not_yet_idle() {
     let launch = Instant::now();
@@ -306,7 +306,7 @@ fn a_redraw_counts_while_the_task_is_not_yet_idle() {
     assert_eq!(recorded(&dragged), (launch, now));
 }
 
-/// The window is measured from the latest resize.
+/// Measure the redraw window from the latest resize.
 #[test]
 fn a_second_resize_extends_the_window() {
     let launch = Instant::now();
@@ -329,8 +329,7 @@ fn a_second_resize_extends_the_window() {
 fn lifecycle_crosses_idle_threshold_and_resets_on_activity() {
     let mut t = spawn(5, "sleep 5");
     let p = t.process.as_mut().unwrap();
-    // `sleep` writes nothing, so the record keeps its launch value and the
-    // injected `now`s measure against a fixed instant.
+    // With no output from `sleep`, we can use the launch time as a baseline.
     let launch = p.activity.lock().unwrap().last_output;
     assert_eq!(lifecycle(p, launch + IDLE_AFTER), Lifecycle::Active);
 
@@ -344,7 +343,7 @@ fn lifecycle_crosses_idle_threshold_and_resets_on_activity() {
     p.terminate();
 }
 
-/// With a poisoned record, a run reads as just active, never as stuck idle.
+/// On a poisoned activity lock, expect `Active` with both live ages at zero.
 #[test]
 fn a_poisoned_activity_record_reads_as_just_active() {
     let mut t = spawn(6, "sleep 5");
@@ -371,9 +370,8 @@ fn a_poisoned_activity_record_reads_as_just_active() {
     p.terminate();
 }
 
-/// Take the lifecycle and both ages from one read of the record. Rewrite the record
-/// from another thread, between an idle task and one that has just resumed, while
-/// reading: every status must match one of the two in full.
+/// Alternate between idle and newly active records on another thread. On each
+/// read, expect the lifecycle and both ages from the same record.
 #[test]
 fn status_never_mixes_two_records() {
     let mut t = spawn(11, "sleep 60");
@@ -409,7 +407,7 @@ fn status_never_mixes_two_records() {
             }
         })
     };
-    // The record was left as `resumed`: reading `idle` proves the writer runs.
+    // We last wrote `resumed`. Wait for `idle` to confirm a concurrent write.
     assert!(wait_until(Duration::from_secs(60), || lifecycle(p, now)
         == Lifecycle::Idle));
     let mixed = (0..200_000)
@@ -453,13 +451,12 @@ fn resize_is_reflected_in_the_grid() {
     t.process.as_mut().unwrap().terminate();
 }
 
-/// Resize an idle child that prints on SIGWINCH. The redraw reaches the screen and
-/// the task is still idle, with both ages intact. The same redraw outside the window
-/// makes it Active.
+/// Print on `SIGWINCH` and check for the redraw on screen. Within the window,
+/// expect `Idle` with both ages unchanged. Outside it, expect `Active`.
 #[test]
 fn a_redraw_reaches_the_screen_but_not_the_activity_record() {
-    // Print no newline after `ready`: a tty can deliver one as a second chunk,
-    // which would be recorded after the test has set the record.
+    // Omit the newline after `ready`. We could read it separately and record
+    // it after setting up the idle timestamps.
     let mut t = spawn_sh(
         9,
         "trap 'printf redrawn' WINCH; printf ready; while :; do sleep 0.1; done",
@@ -472,7 +469,7 @@ fn a_redraw_reaches_the_screen_but_not_the_activity_record() {
     };
     assert!(on_screen(p, "ready"), "the child never started");
 
-    // Output on the screen is already recorded, so nothing overwrites this.
+    // Once we see `ready` on screen, we know we've already recorded it.
     let now = Instant::now();
     let idle = Activity {
         stretch_start: now - Duration::from_hours(1),
@@ -483,14 +480,14 @@ fn a_redraw_reaches_the_screen_but_not_the_activity_record() {
     let before = p.status(now);
     assert_eq!(before.lifecycle, Lifecycle::Idle, "premise");
 
-    // Date the resize an hour ahead: the window stays open however late the
-    // child is scheduled.
+    // Date the resize an hour ahead to keep the redraw window open even
+    // with scheduling delays.
     p.resize(30, 100, now + Duration::from_hours(1)).unwrap();
     assert!(on_screen(p, "redrawn"), "the child never redrew");
     assert_eq!(p.status(now), before);
     assert_eq!(before.quiet_ago, Some(Duration::from_mins(12)));
 
-    // Date the next resize an hour back: its window is over when the child answers.
+    // Backdate the next resize by an hour to test output outside the window.
     p.resize(24, 80, now - Duration::from_hours(1)).unwrap();
     assert!(
         wait_until(Duration::from_secs(60), || lifecycle(p, Instant::now())
@@ -500,9 +497,9 @@ fn a_redraw_reaches_the_screen_but_not_the_activity_record() {
     p.terminate();
 }
 
-/// Open a window only when the PTY's size changes. Compare with the PTY rather than
-/// the grid: the child shares the PTY and can resize it, and a resize that undoes
-/// this sends a SIGWINCH.
+/// Check the PTY size before opening a redraw window. After resizing just the
+/// PTY, we trigger `SIGWINCH` when we restore its original size, even though
+/// we never resized the grid.
 #[test]
 fn resize_to_the_same_size_opens_no_window() {
     let mut t = spawn(3, "sleep 5");
@@ -515,12 +512,12 @@ fn resize_to_the_same_size_opens_no_window() {
     p.resize(30, 100, now).unwrap();
     assert_eq!(window(p), Some(now + REDRAW_WINDOW));
 
-    // Sending the size again does not extend an open window either.
+    // Keep the same deadline on a second request for the same size.
     let later = now + Duration::from_millis(500);
     p.resize(30, 100, later).unwrap();
     assert_eq!(window(p), Some(now + REDRAW_WINDOW));
 
-    // Set the PTY's size without the grid's, as `stty rows 10` in the child does.
+    // Resize only the PTY, as with `stty rows 10` inside the child.
     p.master
         .resize(PtySize {
             rows: 10,
@@ -532,8 +529,8 @@ fn resize_to_the_same_size_opens_no_window() {
     p.terminate();
 }
 
-/// Open the window before the PTY is resized. Hold the record so that `resize` stops
-/// at the window: the child must not have seen a SIGWINCH by then.
+/// Hold the activity lock to block `resize` before we open the redraw window.
+/// Expect no `SIGWINCH` until we release the lock.
 #[test]
 fn resize_opens_the_window_before_the_child_is_signalled() {
     let dir = temp("task_winch");

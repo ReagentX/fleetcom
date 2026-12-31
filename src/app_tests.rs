@@ -2189,8 +2189,8 @@ fn oversized_paste_is_refused_in_the_attached_bar() {
     );
 }
 
-/// Draw the attached bar on the last row at 80 and 60 columns. Drop the hints
-/// for a long notice and return them when it goes.
+/// Check the last row at 80 and 60 columns, both live and in scrollback.
+/// Drop hints as needed to show the full notice.
 #[test]
 fn attached_bar_is_fitted_to_the_terminal_on_the_last_row() {
     use crate::{emulator::Emulator, preview::ScreenFacts};

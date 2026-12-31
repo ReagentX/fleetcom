@@ -100,7 +100,11 @@ Press `n`, enter a command, and press `Enter`. The command is started in its own
   ↑↓ select · enter attach · space peek · ? guide
 ```
 
-Each row is laid out as `marks · glyph · command · latest output · age`. Age is measured from the start of the current stretch of output while running, from the last output once idle, and from exit once completed. A stretch is started at launch, or by the first output after more than 10 seconds without any.
+Read each row from left to right as `marks · glyph · command · latest output · age`. To interpret the age, check the task's state.
+
+- **Running** — Time since launch. After more than 10 seconds without output, we start counting again from the next output.
+- **Idle** — Time since the last output, or since launch if we haven't seen any output yet.
+- **Completed** — Time since exit.
 
 ### Peek and attach
 

@@ -196,12 +196,11 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
 
 /// Blank columns before the header, the dashboard footer and the attached bar.
 const MARGIN: usize = 2;
-/// Separator between hints, and between facts in the header.
+/// Separator between hints or header items.
 const DOT: &str = " · ";
 
-/// Fit a bar into `cols` columns, `margin` blank ones included. Keep the margin
-/// at every width: the first element starts in the same column whichever one it
-/// is.
+/// Fit the bar into `cols` columns, including `margin` blank columns on the
+/// left. Keep the same margin even if we omit the first element.
 fn fit_line<K: Copy + PartialEq>(
     elements: Vec<Element<K>>,
     shed: &[K],
@@ -227,8 +226,8 @@ enum DashboardHint {
     Chord,
 }
 
-/// Build the dashboard's bottom key hint within `cols` columns. Include `Ctrl-]`
-/// only with a flagship destination; omit the hint when no task is marked.
+/// Fit the dashboard hints into `cols` columns. Show `Ctrl-]` only for a
+/// jump to the flagship.
 fn dashboard_hint(chord: Option<Target>, cols: usize) -> String {
     use DashboardHint::{Attach, Chord, Guide, Peek, Select};
     let mut hints = vec![
@@ -248,7 +247,7 @@ fn dashboard_hint(chord: Option<Target>, cols: usize) -> String {
             forms: vec![hint.to_string()],
         })
         .collect();
-    // `? guide` remains: every other key is listed there.
+    // Keep `? guide` so users can look up the omitted shortcuts.
     fit_line(elements, &[Chord, Select, Peek, Attach], None, MARGIN, cols)
 }
 
@@ -323,10 +322,11 @@ enum HeaderPart {
     Position,
 }
 
-/// Build the header within `cols` columns, split into Bold and Dim runs: the
-/// name, a `<glyph> <n>` tally per nonzero `TALLY_GLYPHS` bucket, `N stopped` and
-/// `↑ N` when nonzero, the grouping strip, `foreground`, and the `position` of
-/// the selection. Dim the strip except for `by` and the active mode.
+/// Fit the header into `cols` columns and return runs of bold and dim text.
+/// After the name, list nonzero counts in `TALLY_GLYPHS` order as `<glyph> <n>`,
+/// then `N stopped` and `↑ N` for nonzero counts. Follow with the grouping
+/// strip, `foreground` when applicable, and the selection's `position`.
+/// Dim only the inactive modes and the separators between modes.
 ///
 /// Use `status_glyph` for both drawing and counting. For an agent working through
 /// a quiet spell, draw and count `●` even in `Lifecycle::Idle`.
@@ -361,15 +361,15 @@ fn header_runs(
         .map(|(g, n)| format!("{g} {n}"))
         .collect();
 
-    // Keep the count of the fleet to the last: the glyph tallies, else `N stopped`,
-    // else the name, because an empty fleet has nothing to count or group.
+    // Keep the glyph counts for as long as possible. With only stopped tasks,
+    // keep `N stopped` instead. With no tasks, keep the name.
     let remains = match (tallies.is_empty(), stopped) {
         (false, _) => Tally,
         (true, 1..) => Stopped,
         (true, 0) => Name,
     };
-    // Shorten the strip to the active mode before the counts go. The name goes
-    // early: it carries no information.
+    // Shorten the grouping strip before dropping any counts. Drop the name
+    // before hiding the upgrade count or the active mode.
     let mut shed = vec![Strip, Stopped, Name, Upgrades, Strip, Position, Foreground];
     shed.retain(|part| *part != remains);
 
@@ -396,7 +396,7 @@ fn header_runs(
                 format!("by {}", active.label()),
             ],
         ),
-        // The daemon is the unmarked default: call out only the ephemeral mode.
+        // Label foreground sessions only. We use the daemon by default.
         (Foreground, DOT, when(foreground, "foreground".to_string())),
         (Position, DOT, Vec::from_iter(position)),
     ]
@@ -444,10 +444,10 @@ fn attached_title(v: &TaskView) -> String {
     }
 }
 
-/// How long a task has been in its current state: time since the current stretch of
-/// output began when active, since the last output when idle, or since exit when
-/// finished. `None` for a stopped task, which has no run to measure, and for a missing
-/// timestamp: another state's timestamp would answer a different question.
+/// Choose the age to display for the current state. For active tasks, count
+/// from the start of the latest stretch of activity. For idle tasks, count
+/// from the last output. For finished tasks, count from exit. Return `None`
+/// for stopped tasks or a missing age. Never substitute another state's age.
 fn row_age(v: &TaskView) -> Option<Duration> {
     match v.lifecycle {
         Lifecycle::Active => v.active_ago,
@@ -567,8 +567,8 @@ struct Overlay<'a> {
     footer: &'a str,
 }
 
-/// Columns for the footer of an overlay `bw` columns wide: leave a corner and a
-/// dash at each end. With no space between the dashes, omit the footer.
+/// Reserve a corner and a dash at each end of the `bw` columns. Return the
+/// number of columns available for the footer, or zero to omit it.
 fn footer_room(bw: usize) -> usize {
     bw.saturating_sub(4)
 }
@@ -639,7 +639,7 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
     )
 }
 
-/// Elements of the peek footer, in display order.
+/// Elements of the Peek footer, in display order.
 #[derive(Clone, Copy, PartialEq)]
 enum PeekPart {
     Close,
@@ -648,10 +648,10 @@ enum PeekPart {
     Preview,
 }
 
-/// Build the peek footer within `room` columns, with a blank one at each end: the
-/// keys, the optional upgrade notice, and the preview source with any in-process
-/// matcher. While a jump is `armed`, show its controls in place of the keys:
-/// Space and Enter cancel it.
+/// Fit the Peek footer into `room` columns, including a space at each end.
+/// Show the keys, any upgrade notice, and the preview source with its matcher
+/// if available. For an armed jump, replace the usual hints with the jump
+/// controls. Users cancel the jump if they press Space or Enter.
 fn peek_footer(armed: bool, v: &TaskView, room: usize) -> String {
     use PeekPart::{Attach, Close, Preview, Upgrade};
     let (close, attach) = if armed {
@@ -673,7 +673,7 @@ fn peek_footer(armed: bool, v: &TaskView, room: usize) -> String {
         sep: DOT,
         forms,
     });
-    // The preview source goes first: it helps to diagnose a preview, not to act.
+    // Omit the preview source first. Users need it only to diagnose a preview.
     let end = room.min(1);
     let shed = [Preview, Attach, Upgrade];
     let mut footer = fit_line(elements.into(), &shed, None, 1, room - end);
@@ -1263,9 +1263,9 @@ fn selection_overlay<'a>(sel: Option<&Selection>, lines: &'a [String]) -> Vec<(u
         .collect()
 }
 
-/// Build the forms of the attached bar's `Ctrl-]` hint, longest first. Return
-/// none without a destination. For a task destination, use `display_label` and
-/// the dashboard title budget to match the label and truncation in its row.
+/// Return the `Ctrl-]` hints for the attached bar, longest first, or an
+/// empty list without a destination. For a task, use `display_label` and the
+/// same width limit as in its dashboard row.
 fn chord_hint(chord: Option<Target>, views: &[TaskView], cols: usize) -> Vec<String> {
     let label = match chord {
         None => return Vec::new(),
@@ -1292,13 +1292,13 @@ enum AttachedPart {
     Notice,
 }
 
-/// Build the attached or scrollback bar within `cols` columns. Shorten the title
-/// first, then drop whole elements in the order below. Pass the forms of the
-/// `Ctrl-]` hint in `chord`.
+/// Fit the attached or scrollback bar into `cols` columns. Shorten the title
+/// first, then shorten or drop elements in priority order. Pass the forms of
+/// the `Ctrl-]` hint in `chord`.
 ///
-/// Draw a notice after the hints: with room for both, nothing moves when it
-/// appears or expires. Drop everything else before cutting it, because it is up
-/// for only a few seconds.
+/// Append notices after the hints to keep the hints in place whenever we have
+/// room for both. Users have only a few seconds to read a notice, so drop
+/// everything else before truncating it.
 fn attached_bar(
     title: &str,
     scrollback: usize,
@@ -1333,13 +1333,13 @@ fn attached_bar(
         ),
     ]
     .map(|(key, sep, forms)| Element { key, sep, forms });
-    // Name `Chord` twice: once for its short form, once to drop it.
+    // List `Chord` twice to shorten the hint before dropping it.
     let shed: &[AttachedPart] = match (notice, scrolled) {
         (Some(_), _) => &[Chord, Chord, Move, Background, Live, Title, Tag],
-        // Usual ways out such as `Ctrl-C` go to the task. Name the one that
-        // works for as long as it fits.
+        // We forward `Ctrl-C` to the task. Keep `Ctrl-\` visible so users
+        // know how to return to the dashboard.
         (None, false) => &[Chord, Chord, Title, Background],
-        // Leaving scrollback is the usual next step, so `Live` goes last.
+        // Keep `Esc live` longest so users can find their way out of scrollback.
         (None, true) => &[Chord, Chord, Move, Title, Background, Live],
     };
     fit_line(elements.into(), shed, Some(Title), MARGIN, cols)
@@ -1532,8 +1532,8 @@ mod tests {
         }
     }
 
-    /// `view()` with the time-column inputs set. Its stretch began 2 h ago, so
-    /// the active age ("2h") cannot collide with another state's age.
+    /// Set the active age to `2h` so we can distinguish it from the quiet
+    /// and exit ages in the rendered row.
     fn timed_view(
         lifecycle: Lifecycle,
         quiet_ago: Option<Duration>,
@@ -1548,8 +1548,8 @@ mod tests {
         }
     }
 
-    /// Each state reads its own timestamp. Set the other two as well: when the
-    /// state's own is missing, the age is `None`, not one of theirs.
+    /// Omit only the age for the current state and expect `None`, even with
+    /// both other ages available.
     #[test]
     fn row_age_reads_only_the_timestamp_of_the_state() {
         let active = Some(Duration::from_hours(2));
@@ -1574,7 +1574,7 @@ mod tests {
         }
     }
 
-    /// Draw the state's age at the right edge, and a blank cell when it is missing.
+    /// Draw the age at the right edge. Leave the cell blank for a missing age.
     #[test]
     fn task_row_time_column_follows_lifecycle() {
         let quiet = Some(Duration::from_mins(4)); // renders "4m"
@@ -1635,8 +1635,8 @@ mod tests {
         }
     }
 
-    /// Leave the glyph and age blank for a stopped row, even with the active age
-    /// supplied by `timed_view`: no process has run under the row.
+    /// Leave the glyph and age blank for a stopped task, even with the active
+    /// age from `timed_view`.
     #[test]
     fn stopped_row_has_a_blank_glyph_and_time_cell() {
         let v = timed_view(Lifecycle::Stopped, None, None);
@@ -2031,12 +2031,13 @@ mod tests {
         );
     }
 
-    /// Check `draw` at every width from 0 to 200. List the elements in `parts`
-    /// in display order: the gap before each, then its forms, longest first.
-    /// `last` is the index of the element that remains.
-    /// - Stay within the width, and draw `whole` wherever it fits.
-    /// - Draw every element in one of its forms, unless `last` is alone.
-    /// - As the width grows, never lose an element or return to a shorter form.
+    /// Check `draw` at every width from 0 to 200 columns. In `parts`, list each
+    /// element's separator and forms in display order, longest form first. Use
+    /// `last` for the index of the element to keep at the narrowest widths.
+    ///
+    /// - Stay within the available width. With enough room, draw `whole` exactly.
+    /// - Draw only complete forms unless we have just the `last` element left.
+    /// - Never drop or shorten an element as we increase the width.
     fn check_bar(
         whole: &str,
         parts: &[(&str, &[&str])],
@@ -2051,7 +2052,7 @@ mod tests {
             if cols >= whole.width() {
                 assert_eq!(bar, whole, "cols {cols}");
             }
-            // Rank each element: 0 when absent, higher for a longer form.
+            // Assign zero for an absent element and higher ranks for longer forms.
             let mut ranks = vec![0; parts.len()];
             let mut rest = bar.trim();
             for (rank, (gap, forms)) in ranks.iter_mut().zip(parts) {
@@ -2085,8 +2086,7 @@ mod tests {
         }
     }
 
-    /// The fleet from the design: 31 tasks under glyphs, 13 stopped, and one
-    /// upgradable.
+    /// Count 31 tasks by glyph and 13 as stopped. Mark one of the 31 for upgrade.
     fn mixed_fleet() -> Vec<TaskView> {
         let rows = [
             (2, Lifecycle::Idle, true),
@@ -2167,7 +2167,7 @@ mod tests {
         }
     }
 
-    /// Check the header at the widths where an element goes.
+    /// Check the header just below each width needed to keep an element.
     #[test]
     fn header_drops_elements_by_priority() {
         let mixed = mixed_fleet();
@@ -2175,7 +2175,7 @@ mod tests {
         let active = uniform_fleet(40, Lifecycle::Active);
         #[rustfmt::skip]
         let cases = [
-            // Every element, in the order they go
+            // Shorten the strip first and keep the glyph counts longest.
             (&mixed[..], "12/44", 101, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by state · dir · custom · foreground · 12/44"),
             (&mixed, "12/44", 100, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by state · foreground · 12/44"),
             (&mixed, "12/44", 85, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1   ↑ 1      by state · foreground · 12/44"),
@@ -2185,14 +2185,14 @@ mod tests {
             (&mixed, "12/44", 41, "  ● 2  ✻ 2  ∙ 26  ✗ 1 · foreground"),
             (&mixed, "12/44", 33, "  ● 2  ✻ 2  ∙ 26  ✗ 1"),
             (&mixed, "12/44", 20, "  ● 2  ✻ 2  ∙ 26  ✗…"),
-            // Only stopped tasks: their count remains.
+            // With only stopped tasks, keep the count.
             (&stopped, "12/13", 58, "  fleetcom   13 stopped      by state · foreground · 12/13"),
             (&stopped, "12/13", 57, "  13 stopped      by state · foreground · 12/13"),
             (&stopped, "12/13", 46, "  13 stopped · foreground · 12/13"),
             (&stopped, "12/13", 32, "  13 stopped · foreground"),
             (&stopped, "12/13", 24, "  13 stopped"),
             (&stopped, "12/13", 11, "  13 stopp…"),
-            // Nothing to count: the name remains.
+            // With no tasks, keep the name.
             (&[], "", 52, "  fleetcom      by state · dir · custom · foreground"),
             (&[], "", 51, "  fleetcom      by state · foreground"),
             (&[], "", 36, "  fleetcom · foreground"),
@@ -2213,8 +2213,8 @@ mod tests {
         }
     }
 
-    /// Draw the design's fleet at its widths and read the intensity of each cell:
-    /// dim for the inactive modes and the dots of the strip, bold for the rest.
+    /// Check each header cell at four widths. Expect dim text for the inactive
+    /// modes and their separators, bold text everywhere else in the header.
     #[test]
     fn drawn_header_keeps_the_active_mode_bold_at_every_width() {
         use alacritty_terminal::{index::Line, term::cell::Flags};
@@ -2245,7 +2245,7 @@ mod tests {
             let mut out = Vec::new();
             render(&mut out, &mut app).unwrap();
             if cols >= 88 {
-                // The same bytes as when we cut the header from the right.
+                // Check the full header byte for byte, including styling.
                 let blank = " ".repeat(usize::from(cols) - 88);
                 let row = format!("\x1b[1;1H{whole}{blank}\x1b[2;1H");
                 let frame = String::from_utf8(out.clone()).unwrap();
@@ -2268,7 +2268,7 @@ mod tests {
             assert_eq!(plain.trim(), "", "cols {cols}");
         }
 
-        // Call out the mode without a daemon.
+        // Check for `foreground` when running without a daemon.
         app.daemon_backed = false;
         app.cols = 120;
         app.last_frame.clear();
@@ -2301,7 +2301,7 @@ mod tests {
         );
     }
 
-    /// An upgradable task whose preview has a long source.
+    /// An upgradable task with a long preview source label.
     fn anchored_view() -> TaskView {
         TaskView {
             upgrade: Some("upgrade available".into()),
@@ -2314,7 +2314,7 @@ mod tests {
         }
     }
 
-    /// Drop the preview source first and the way out last.
+    /// Omit the preview source first. Keep the close or jump controls longest.
     #[test]
     fn peek_footer_drops_elements_by_priority() {
         let v = anchored_view();
@@ -2401,9 +2401,8 @@ mod tests {
         }
     }
 
-    /// Draw whole elements of the Peek footer inside the border, at every width
-    /// that holds the box. A cut would mean that the footer was fitted to more
-    /// room than the border leaves it.
+    /// Check the Peek footer inside the rendered border. If we forget to reserve
+    /// both corners and dashes, we can truncate an otherwise complete hint.
     #[test]
     fn peek_footer_drops_whole_elements_before_the_corner() {
         let mut app = App::new_foreground(24, 80);
@@ -2425,7 +2424,7 @@ mod tests {
             bottom(80),
             "└─ space/esc close · enter attach · upgrade available ─────┘"
         );
-        // The box is 94 columns wide and leaves 90, the width of the whole footer.
+        // Allow four columns for the border and exactly 90 for the footer.
         assert_eq!(
             bottom(126),
             "└─ space/esc close · enter attach · upgrade available · preview: anchor/codex:approval-menu ─┘"
@@ -2462,13 +2461,13 @@ mod tests {
         );
     }
 
-    /// The `Ctrl-]` hint for a flagship, which has a single form.
+    /// The single form of the `Ctrl-]` hint for a flagship.
     fn flagship() -> Vec<String> {
         chord_hint(Some(Target::Flagship(2)), &[], 80)
     }
 
-    /// Keep the hints in place and add an active notice after them. When both do
-    /// not fit, drop hints until the notice is whole.
+    /// Append the notice after the hints. Drop hints as needed to show the
+    /// full notice.
     #[test]
     fn attached_bar_adds_the_notice_after_the_hints() {
         let copied = Some("copied 5 chars");
@@ -2571,8 +2570,8 @@ mod tests {
     const COPIED: &str = "copied 5 chars";
     const PASTE: &str = "paste dropped: 8.1 MiB exceeds the 8 MiB limit";
 
-    /// Build the `Ctrl-]` hint for `target`, where task 7 is `web client` and
-    /// task 8 has a wide name over the label budget.
+    /// Build the `Ctrl-]` hint for `target`. Use `web client` for task 7 and
+    /// a name with wide characters for task 8 to test label truncation.
     fn chord_for(target: Option<Target>, cols: usize) -> Vec<String> {
         let named = |id, name| TaskView {
             id,
@@ -2585,22 +2584,22 @@ mod tests {
         chord_hint(target, &views, cols)
     }
 
-    /// Check the bar at the widths where an element goes, by priority.
+    /// Check the order in which we shorten or drop each part of the bar.
     #[test]
     fn attached_bar_drops_elements_by_priority() {
         let flagship = Some(Target::Flagship(2));
         let client = Some(Target::Task(7));
         #[rustfmt::skip]
         let cases = [
-            // Live, with a flagship to go to
+            // Live output with a flagship destination
             (80, 0, flagship, None, "  [attached] api server · claude --model…    Ctrl-\\ background · Ctrl-] flagship"),
             (60, 0, flagship, None, "  [attached] api server · claude --mod…    Ctrl-\\ background"),
-            // The title goes before the way out: 46 columns hold both.
+            // Below 46 columns, drop the title before `Ctrl-\ background`.
             (46, 0, flagship, None, "  [attached] api server …    Ctrl-\\ background"),
             (45, 0, flagship, None, "  [attached]    Ctrl-\\ background"),
             (33, 0, flagship, None, "  [attached]    Ctrl-\\ background"),
             (32, 0, flagship, None, "  [attached]"),
-            // Live, with a task to go back to
+            // Live output with a return to another task
             (80, 0, client, None, "  [attached] api server · clau…    Ctrl-\\ background · Ctrl-] back to web client"),
             (70, 0, client, None, "  [attached] api server · claude -…    Ctrl-\\ background · Ctrl-] back"),
             (60, 0, client, None, "  [attached] api server …    Ctrl-\\ background · Ctrl-] back"),
@@ -2608,24 +2607,24 @@ mod tests {
             (120, 128, flagship, None, "  [scroll ↑128] api server · claude --model opus    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] flagship"),
             (80, 128, flagship, None, "  [scroll ↑128] api server · c…    Esc live · PgUp/PgDn move · Ctrl-\\ background"),
             (60, 128, flagship, None, "  [scroll ↑128] api server …    Esc live · Ctrl-\\ background"),
-            // The `Ctrl-]` hint takes both its steps before the next hint goes.
+            // Shorten `Ctrl-]` and then drop it before removing any other hint.
             (91, 128, client, None, "  [scroll ↑128] api server …    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] back"),
             (90, 128, client, None, "  [scroll ↑128] api server · claude --mo…    Esc live · PgUp/PgDn move · Ctrl-\\ background"),
             (108, 128, client, Some(COPIED), "  [scroll ↑128] api server · claude --mo…    Esc live · PgUp/PgDn move · Ctrl-\\ background    copied 5 chars"),
-            // 47 columns hold both hints, 46 only the way back to live output.
+            // Show both hints at 47 columns and only `Esc live` at 46.
             (47, 128, flagship, None, "  [scroll ↑128]    Esc live · Ctrl-\\ background"),
             (46, 128, flagship, None, "  [scroll ↑128]    Esc live"),
             // A refused paste
             (120, 0, flagship, Some(PASTE), "  [attached] api server · clau…    Ctrl-\\ background · Ctrl-] flagship    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
             (80, 0, flagship, Some(PASTE), "  [attached] api server · cla…    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
             (60, 0, flagship, Some(PASTE), "  paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
-            // With a short notice, the hints go in the same order as without one.
+            // With a short notice, drop hints in the usual order.
             (80, 0, client, Some(COPIED), "  [attached] api server · …    Ctrl-\\ background · Ctrl-] back    copied 5 chars"),
             (100, 128, flagship, Some(COPIED), "  [scroll ↑128] api server · cla…    Esc live · PgUp/PgDn move · Ctrl-\\ background    copied 5 chars"),
             (60, 128, flagship, Some(COPIED), "  [scroll ↑128] api server · …    Esc live    copied 5 chars"),
-            // Scrolled back, all the hints go before the title does.
+            // In scrollback with a notice, drop all hints before the title.
             (80, 128, flagship, Some(PASTE), "  [scroll ↑128] api server · …    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
-            // The notice is cut only when alone.
+            // Truncate the notice only after dropping everything else.
             (48, 0, flagship, Some(PASTE), "  paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
             (40, 0, flagship, Some(PASTE), "  paste dropped: 8.1 MiB exceeds the 8 …"),
         ];
@@ -2635,7 +2634,7 @@ mod tests {
         }
     }
 
-    /// Leave a bar that fits whole as it was when we cut it from the right.
+    /// With room for the full bar, preserve the title, hints, and spacing.
     #[test]
     fn attached_bar_that_fits_whole_is_unchanged() {
         const EMOJI: &str = "\u{26A0}\u{FE0F} deploy";
@@ -2661,13 +2660,13 @@ mod tests {
         }
     }
 
-    /// Cut a title at display columns, not characters.
+    /// Truncate the title by display width.
     #[test]
     fn attached_bar_cuts_wide_titles_within_their_columns() {
         let cjk = "日本語のビルド · 進捗を見る --watch";
         for (cols, want) in [
             (80, "日本語のビルド · 進捗を見る…"),
-            // る needs two columns and one is left: the bar ends a column short.
+            // Leave one column unused because we need two for `る`.
             (79, "日本語のビルド · 進捗を見…"),
             (78, "日本語のビルド · 進捗を見…"),
         ] {
@@ -2675,7 +2674,7 @@ mod tests {
             let want = format!("  [attached] {want}    Ctrl-\\ background · Ctrl-] flagship");
             assert_eq!(bar, want, "cols {cols}");
         }
-        // The sign takes two columns: 12 are left for the title.
+        // Count the warning sign as two of the 12 columns available for the title.
         let sign = "\u{26A0}\u{FE0F} deploy the staging cluster";
         assert_eq!(
             attached_bar(sign, 0, None, flagship(), 64),
@@ -2683,10 +2682,11 @@ mod tests {
         );
     }
 
-    /// List the hints drawn in `bar`. Fail when a hint or the notice is partial,
-    /// or when the tag is cut, while anything else is still drawn.
+    /// Return the hints in `bar`. Reject partial hints. Allow a truncated tag
+    /// or notice only when we draw nothing else.
     fn whole_hints(bar: &str, tag: &str, notice: Option<&str>, chord: &[String]) -> Vec<String> {
-        // No title used here holds four spaces in a row.
+        // We can split on four spaces because we never use four consecutive
+        // spaces in the test titles.
         let mut parts: Vec<&str> = bar.trim_start().split("    ").collect();
         let alone = notice.unwrap_or(tag);
         if parts.len() == 1 && !parts[0].starts_with(alone) {
@@ -2715,8 +2715,8 @@ mod tests {
         hints
     }
 
-    /// At every width, stay inside the terminal and draw hints whole. As the
-    /// terminal widens, never lose a hint or return to its shorter form.
+    /// Keep the bar within the terminal and draw only complete hints. Never
+    /// drop or shorten a hint as we increase the width.
     #[test]
     fn attached_bar_gains_hints_and_never_loses_one_as_it_widens() {
         let titles = [
@@ -2743,7 +2743,7 @@ mod tests {
                             let case = format!("cols {cols}: {bar:?}");
                             assert!(bar.width() <= cols, "{case}");
                             let hints = whole_hints(&bar, tag, notice, &chord);
-                            // Rank each hint: 0 when absent, higher for a longer form.
+                            // Rank absent hints at zero and longer forms higher.
                             let rank = |start: &str| {
                                 let hint = hints.iter().find(|h| h.starts_with(start));
                                 hint.map_or(0, |h| h.chars().count().min("Ctrl-] back to".len()))
@@ -2754,7 +2754,7 @@ mod tests {
                             }
                             before = now;
                         }
-                        // Every hint is up on a wide terminal.
+                        // At 200 columns, expect every applicable hint.
                         let scrolled = scrollback > 0;
                         let want = [scrolled, scrolled, true, target.is_some()];
                         assert_eq!(before.map(|rank| rank > 0), want, "{title:?} {target:?}");
@@ -2777,7 +2777,7 @@ mod tests {
         assert_eq!(dashboard_hint(Some(Target::Task(3)), 80), base);
     }
 
-    /// Drop the dashboard hints by priority and keep the way to the guide.
+    /// Drop dashboard hints in priority order and keep `? guide` longest.
     #[test]
     fn dashboard_hint_drops_elements_by_priority() {
         let flagship = Some(Target::Flagship(3));
@@ -2912,9 +2912,9 @@ mod tests {
         assert_eq!(transient_line(None, None), None);
     }
 
-    /// Exactly the active mode's label is bold in the strip, every other strip run
-    /// (labels and separators) is dim, and the text on both sides stays bold. The
-    /// shorter strip is the active mode, in bold.
+    /// Dim only inactive labels and the separators between modes. Keep `by`,
+    /// the active label, and the surrounding text bold, even when we show
+    /// only the active mode.
     #[test]
     fn header_strip_bolds_only_the_active_mode() {
         for active in [GroupMode::State, GroupMode::Dir, GroupMode::Custom] {

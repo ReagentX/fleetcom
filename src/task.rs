@@ -36,33 +36,33 @@ use crate::{
 /// input when a child stops reading.
 const MAX_PENDING_WRITE: usize = 16 * 1024 * 1024;
 
-/// Quiet period after which a live task is idle, and after which its next
-/// output starts a new stretch.
+/// Maximum pause between outputs in one stretch of activity. After a longer
+/// pause, mark the task idle until the next output outside the redraw window.
 const IDLE_AFTER: Duration = Duration::from_secs(10);
 
-/// How long after a resize the output of an idle task counts as a redraw: more
-/// than twice the slowest one measured. On a heavily loaded machine the last
-/// byte came 0.39 s after the resize for claude 2.1.358, 0.19 s for codex
-/// 0.180.0, and 0.13 s with 14 agents resized at once (2026-12-31).
+/// Treat output from an idle task as a redraw for this long after a resize.
+/// Allow more than twice the longest delay we measured under heavy load on
+/// 2026-12-31. We received the last byte 0.39 s after resizing claude 2.1.358,
+/// 0.19 s after resizing codex 0.180.0, and 0.13 s after resizing 14 agents
+/// at once.
 const REDRAW_WINDOW: Duration = Duration::from_secs(1);
 
-/// When a live run produced output, less the redraws our own resizes caused while
-/// it was idle. Decide the Active/Idle edge and both live ages from this record
-/// alone.
+/// Use the same output timestamps to distinguish `Active` from `Idle` and to
+/// compute both live ages. Exclude redraws after resizing an idle task.
 #[derive(Clone, Copy)]
 struct Activity {
-    /// Start of the latest stretch of output: launch, or the first output after
-    /// more than `IDLE_AFTER` without any.
+    /// Launch time or the time of the first output after more than
+    /// `IDLE_AFTER` without output.
     stretch_start: Instant,
-    /// The last output, or launch before there is any.
+    /// Time of the last output, or launch time until the first output.
     last_output: Instant,
-    /// The last instant at which output cannot wake an idle task; `None` before
-    /// the first resize.
+    /// Inclusive deadline for ignoring redraws of an idle task.
+    /// `None` before the first resize.
     redraw_until: Option<Instant>,
 }
 
 impl Activity {
-    /// Start the record of a run launched at `now`.
+    /// Initialize both timestamps to the launch time.
     fn new(now: Instant) -> Self {
         Self {
             stretch_start: now,
@@ -71,14 +71,15 @@ impl Activity {
         }
     }
 
-    /// Record output at `now`. A redraw does not wake an idle task or restart its
-    /// idle age.
+    /// Check for idleness at `now`, when we receive the output. For an idle
+    /// task, ignore output through `redraw_until`. Reset both timestamps on
+    /// the first output we count after an idle period.
     ///
-    /// Record a redraw like any output while the task is not idle: we cannot tell
-    /// it from work, and ignoring work would end a stretch that never paused. A
-    /// task that went quiet less than `IDLE_AFTER` before a resize therefore stays
-    /// Active longer, and its idle age is measured from the redraw. That is short
-    /// by up to `IDLE_AFTER` for one resize, plus the length of a drag.
+    /// For an active task, count all output. We can't distinguish redraws
+    /// from real work, so we could mark a busy task idle if we ignored output
+    /// after a resize. If we receive a redraw during a pause, we measure
+    /// quiet time from that redraw and can understate it by up to `IDLE_AFTER`
+    /// for one resize, plus the duration of a drag.
     fn output(&mut self, now: Instant) {
         if self.idle(now) {
             if self.redraw_until.is_some_and(|end| now <= end) {
@@ -89,22 +90,22 @@ impl Activity {
         self.last_output = now;
     }
 
-    /// Open the redraw window for a resize at `now`. An open window is extended.
+    /// Measure the redraw window from the latest resize at `now`.
     fn resized(&mut self, now: Instant) {
         self.redraw_until = Some(now + REDRAW_WINDOW);
     }
 
-    /// Whether more than `IDLE_AFTER` has passed without output.
+    /// Return `true` only after more than `IDLE_AFTER` without output.
     fn idle(&self, now: Instant) -> bool {
         self.quiet_for(now) > IDLE_AFTER
     }
 
-    /// Time since the latest stretch of output began.
+    /// Time since the start of the latest stretch of activity.
     fn active_for(&self, now: Instant) -> Duration {
         now.duration_since(self.stretch_start)
     }
 
-    /// Time since the last output.
+    /// Time since the last output, or since launch until the first output.
     fn quiet_for(&self, now: Instant) -> Duration {
         now.duration_since(self.last_output)
     }
@@ -114,12 +115,13 @@ impl Activity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
     pub lifecycle: Lifecycle,
-    /// Time since the latest stretch of output began; `Some` only while live.
+    /// Time since the start of the latest stretch of activity. `Some` only
+    /// for live tasks.
     pub active_ago: Option<Duration>,
-    /// Time since the last output, or since launch before there is any; `Some`
-    /// only while live.
+    /// Time since the last output, or since launch until the first output.
+    /// `Some` only for live tasks.
     pub quiet_ago: Option<Duration>,
-    /// Time since the exit latched; `Some` only once finished.
+    /// Time since we recorded the exit. `Some` only for finished tasks.
     pub finished_ago: Option<Duration>,
 }
 
@@ -203,7 +205,7 @@ pub struct Process {
     /// writes do not starve snapshot reads. `FairMutex` does not poison, so
     /// later accesses can inspect the state a panicking operation left behind.
     parser: Arc<FairMutex<Emulator>>,
-    /// Written by the PTY reader on output and by `resize`; read for each snapshot.
+    /// Update on PTY output and resize. Read once per snapshot.
     activity: Arc<Mutex<Activity>>,
     handle: Option<JoinHandle<()>>,
     /// Harness home resolved from this run's launch environment.
@@ -571,8 +573,8 @@ impl Process {
                             break;
                         }
                         Ok(n) => {
-                            // Record before the parse: the record is then never
-                            // behind the screen.
+                            // Update activity before parsing so we can't
+                            // display output we haven't accounted for yet.
                             if let Ok(mut a) = activity.lock() {
                                 a.output(Instant::now());
                             }
@@ -735,14 +737,14 @@ impl Process {
         self.reaped
     }
 
-    /// Return the lifecycle and ages at `now`: `Ok` or `Failed` after `poll_exit`
-    /// latches the leader's exit, `Idle` after `IDLE_AFTER` without output, or
-    /// `Active` otherwise. Compute it for each snapshot; do not store it.
+    /// Compute the lifecycle and ages at `now` for each snapshot. Once we
+    /// record the leader's exit in `poll_exit`, report `Ok` or `Failed`.
+    /// Otherwise, report `Idle` after more than `IDLE_AFTER` without output
+    /// and `Active` up to and including that threshold.
     ///
-    /// Read the activity record once: output that lands between two reads would
-    /// pair one state with another's age. When its lock is poisoned, use a record
-    /// that starts at `now`, so a run whose reader died mid-update reads as
-    /// just-active, never as stuck-idle.
+    /// Read the activity record once. With two reads, we could report `Idle`
+    /// with the ages of a newly active task. On a poisoned lock, report
+    /// `Active` with both ages at zero to avoid reporting `Idle` indefinitely.
     pub fn status(&self, now: Instant) -> Status {
         if let Some(finished) = self.finished {
             return Status {
@@ -810,10 +812,10 @@ impl Process {
             .collect()
     }
 
-    /// Resize the PTY and the grid at `now`. A full-screen child redraws on
-    /// SIGWINCH, so for `REDRAW_WINDOW` output does not wake an idle task.
-    /// Compare against the PTY's own size, as the kernel does: when it is
-    /// unchanged there is no SIGWINCH and nothing redraws.
+    /// Resize the PTY and grid at `now`. Compare the requested size with the
+    /// PTY size because users can resize the PTY independently with `stty`.
+    /// For an identical size, skip the redraw window since we won't trigger
+    /// `SIGWINCH`. Otherwise, allow `REDRAW_WINDOW` for a full-screen redraw.
     pub fn resize(&self, rows: u16, cols: u16, now: Instant) -> io::Result<()> {
         let size = PtySize {
             rows,
@@ -821,7 +823,7 @@ impl Process {
             pixel_width: 0,
             pixel_height: 0,
         };
-        // Open the window first: the child can answer before `resize` returns.
+        // Open the window first. We can receive a redraw during the resize.
         if self.master.get_size().ok() != Some(size)
             && let Ok(mut a) = self.activity.lock()
         {

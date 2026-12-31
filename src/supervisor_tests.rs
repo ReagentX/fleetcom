@@ -567,8 +567,8 @@ fn wait_for_lifecycle(s: &mut Supervisor, id: u64, pred: impl Fn(Lifecycle) -> b
     assert!(ok, "task {id} never reached the expected lifecycle");
 }
 
-/// Send the ages that fit the state. While a task prints steadily, its stretch grows
-/// and its quiet time does not. After exit, send only the exit age.
+/// With output every 50 ms, expect a longer active age than quiet time.
+/// After exit, expect only the time since exit.
 #[test]
 fn snapshot_ages_follow_the_lifecycle() {
     let dir = scratch("ages");
