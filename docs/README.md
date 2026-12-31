@@ -100,7 +100,11 @@ Press `n`, enter a command, and press `Enter`. The command is started in its own
   ↑↓ select · enter attach · space peek · ? guide
 ```
 
-Each row is laid out as `marks · glyph · command · latest output · age`. Age is measured from launch while running, from the last output once idle, and from exit once completed.
+Read each row from left to right as `marks · glyph · command · latest output · age`. To interpret the age, check the task's state.
+
+- **Running** — Time since launch. After more than 10 seconds without output, we start counting again from the next output.
+- **Idle** — Time since the last output, or since launch if we haven't seen any output yet.
+- **Completed** — Time since exit.
 
 ### Peek and attach
 
@@ -111,13 +115,13 @@ Press `Space` to peek at the selected task's live screen in a read-only box over
   │ running 3 tests                                     │
   │ test result: ok. 42 passed; 0 failed                │
   │                                                     │
-  └ space/esc close · enter attach · preview: floor ────┘
+  └─ space/esc close · enter attach · preview: floor ───┘
 ```
 
 Press `Enter` to attach to the task. Keystrokes are then forwarded to its PTY, except for the reserved background chord shown in the status bar:
 
 ```text
-  [attached] npm run dev                       Ctrl-\ background
+  [attached] npm run dev    Ctrl-\ background
 ```
 
 Press `Ctrl-\` to return to the dashboard.

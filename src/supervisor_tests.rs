@@ -567,6 +567,39 @@ fn wait_for_lifecycle(s: &mut Supervisor, id: u64, pred: impl Fn(Lifecycle) -> b
     assert!(ok, "task {id} never reached the expected lifecycle");
 }
 
+/// With output every 50 ms, expect a longer active age than quiet time.
+/// After exit, expect only the time since exit.
+#[test]
+fn snapshot_ages_follow_the_lifecycle() {
+    let dir = scratch("ages");
+    let stop = dir.join("stop");
+    let mut s = sup(24, 80);
+    spawn(
+        &mut s,
+        "until test -e stop; do printf x; sleep 0.05; done",
+        dir.to_path_buf(),
+    );
+    let id = first_id(&mut s);
+    let mut v = view_of(&mut s, id);
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            v = view_of(&mut s, id);
+            v.active_ago
+                .zip(v.quiet_ago)
+                .is_some_and(|(active, quiet)| active > quiet + Duration::from_millis(500))
+        }),
+        "the stretch never outgrew the quiet time: {v:?}"
+    );
+    assert_eq!(v.lifecycle, Lifecycle::Active);
+    assert_eq!(v.finished_ago, None);
+
+    std::fs::write(&stop, "").unwrap();
+    wait_for_lifecycle(&mut s, id, |l| l == Lifecycle::Ok);
+    let v = view_of(&mut s, id);
+    assert_eq!((v.active_ago, v.quiet_ago), (None, None));
+    assert!(v.finished_ago.is_some());
+}
+
 /// `Kill` delivers SIGTERM first: a trap handler gets to run and exit
 /// cleanly. SIGKILL-first would never execute the trap, so the marker file
 /// plus the `Ok` lifecycle is proof of TERM-before-KILL.
@@ -3160,7 +3193,7 @@ fn load_restores_stopped_entries_as_rows_and_rerun_starts_them() {
     assert_eq!(parked.command, "sleep 30");
     assert_eq!(parked.lifecycle, Lifecycle::Stopped);
     assert_eq!(
-        (parked.started_ago, parked.quiet_ago, parked.finished_ago),
+        (parked.active_ago, parked.quiet_ago, parked.finished_ago),
         (None, None, None)
     );
     assert_eq!(
@@ -3171,13 +3204,13 @@ fn load_restores_stopped_entries_as_rows_and_rerun_starts_them() {
         }
     );
     assert_eq!(live.lifecycle, Lifecycle::Active);
-    assert!(live.started_ago.is_some());
+    assert!(live.active_ago.is_some());
 
     let id = parked.id;
     s.apply(Command::Restart { id });
     let v = view_of(&mut s, id);
     assert_ne!(v.lifecycle, Lifecycle::Stopped);
-    assert!(v.started_ago.is_some());
+    assert!(v.active_ago.is_some());
     assert_eq!(s.tasks.len(), 2, "rerun keeps the row");
     assert!(s.graveyard.is_empty(), "a stopped row has no run to retire");
 }

@@ -182,13 +182,15 @@ Press uppercase `Q` to stop the daemon and terminate each task's process group: 
 
 #### Grouping and tagging
 
-Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold.
+Press `s` to cycle through the grouping modes. In the header strip `by state · dir · custom`, look for the active mode in bold.
+
+On narrow terminals, we omit lower-priority items one at a time from the header, the status bar, and the dashboard and Peek footers. In the header, we first shorten the grouping strip to just the active mode, as in `by custom`.
 
 To the left of the strip are nonzero tallies in [status glyph](#status-glyphs) order, as in `● 3  ✻ 1  ∙ 27  ✓ 3  ✗ 1`. `fleetcom` counts each task under the same glyph it draws in the row, so an agent working through a quiet spell is counted under `●`. When you have stopped tasks, ` · N stopped` follows the glyph tallies, or `N stopped` is shown on its own. When you have upgradable tasks, `↑ N` is shown last, after a wider gap; those tasks are also counted under their status glyphs. An empty dashboard has no tallies.
 
 The grouping modes are:
 
-- **By state:** In use / Running / Idle / Completed. After 10 s without output, a running task is grouped under Idle. Completed tasks are grouped in one section, with exit status marked `✓`/`✗`. Stopped tasks are also placed in Completed, with a blank glyph and a blank age cell: no process has run under the row, so there is no launch, output, or exit time to measure from.
+- **By state:** Look for tagged tasks under In use. We group the rest under Running, Idle, or Completed. After more than 10 s without output, we move a running task to Idle. Under Completed, we mark successful exits with `✓` and failures with `✗`. We also list stopped tasks here, but leave the glyph and age blank because we haven't started a process for them.
 - **By dir:** one section per working directory: the invocation directory first, then the remaining labels sorted without regard to case.
 - **By custom group:** one section per group name, sorted without regard to case, with Unassigned last. Fresh spawns remain unassigned unless they inherit a group, and the Unassigned section exists only while it has a member.
 

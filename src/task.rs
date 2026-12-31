@@ -36,6 +36,95 @@ use crate::{
 /// input when a child stops reading.
 const MAX_PENDING_WRITE: usize = 16 * 1024 * 1024;
 
+/// Maximum pause between outputs in one stretch of activity. After a longer
+/// pause, mark the task idle until the next output outside the redraw window.
+const IDLE_AFTER: Duration = Duration::from_secs(10);
+
+/// Treat output from an idle task as a redraw for this long after a resize.
+/// Allow more than twice the longest delay we measured under heavy load on
+/// 2026-12-31. We received the last byte 0.39 s after resizing claude 2.1.358,
+/// 0.19 s after resizing codex 0.180.0, and 0.13 s after resizing 14 agents
+/// at once.
+const REDRAW_WINDOW: Duration = Duration::from_secs(1);
+
+/// Use the same output timestamps to distinguish `Active` from `Idle` and to
+/// compute both live ages. Exclude redraws after resizing an idle task.
+#[derive(Clone, Copy)]
+struct Activity {
+    /// Launch time or the time of the first output after more than
+    /// `IDLE_AFTER` without output.
+    stretch_start: Instant,
+    /// Time of the last output, or launch time until the first output.
+    last_output: Instant,
+    /// Inclusive deadline for ignoring redraws of an idle task.
+    /// `None` before the first resize.
+    redraw_until: Option<Instant>,
+}
+
+impl Activity {
+    /// Initialize both timestamps to the launch time.
+    fn new(now: Instant) -> Self {
+        Self {
+            stretch_start: now,
+            last_output: now,
+            redraw_until: None,
+        }
+    }
+
+    /// Check for idleness at `now`, when we receive the output. For an idle
+    /// task, ignore output through `redraw_until`. Reset both timestamps on
+    /// the first output we count after an idle period.
+    ///
+    /// For an active task, count all output. We can't distinguish redraws
+    /// from real work, so we could mark a busy task idle if we ignored output
+    /// after a resize. If we receive a redraw during a pause, we measure
+    /// quiet time from that redraw and can understate it by up to `IDLE_AFTER`
+    /// for one resize, plus the duration of a drag.
+    fn output(&mut self, now: Instant) {
+        if self.idle(now) {
+            if self.redraw_until.is_some_and(|end| now <= end) {
+                return;
+            }
+            self.stretch_start = now;
+        }
+        self.last_output = now;
+    }
+
+    /// Measure the redraw window from the latest resize at `now`.
+    fn resized(&mut self, now: Instant) {
+        self.redraw_until = Some(now + REDRAW_WINDOW);
+    }
+
+    /// Return `true` only after more than `IDLE_AFTER` without output.
+    fn idle(&self, now: Instant) -> bool {
+        self.quiet_for(now) > IDLE_AFTER
+    }
+
+    /// Time since the start of the latest stretch of activity.
+    fn active_for(&self, now: Instant) -> Duration {
+        now.duration_since(self.stretch_start)
+    }
+
+    /// Time since the last output, or since launch until the first output.
+    fn quiet_for(&self, now: Instant) -> Duration {
+        now.duration_since(self.last_output)
+    }
+}
+
+/// A run's lifecycle and ages at one instant, as sent in a `TaskView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub lifecycle: Lifecycle,
+    /// Time since the start of the latest stretch of activity. `Some` only
+    /// for live tasks.
+    pub active_ago: Option<Duration>,
+    /// Time since the last output, or since launch until the first output.
+    /// `Some` only for live tasks.
+    pub quiet_ago: Option<Duration>,
+    /// Time since we recorded the exit. `Some` only for finished tasks.
+    pub finished_ago: Option<Duration>,
+}
+
 /// A whole-message refusal from the bounded writer queue.
 #[derive(Debug)]
 pub struct WriteRefused {
@@ -116,7 +205,8 @@ pub struct Process {
     /// writes do not starve snapshot reads. `FairMutex` does not poison, so
     /// later accesses can inspect the state a panicking operation left behind.
     parser: Arc<FairMutex<Emulator>>,
-    last_activity: Arc<Mutex<Instant>>,
+    /// Update on PTY output and resize. Read once per snapshot.
+    activity: Arc<Mutex<Activity>>,
     handle: Option<JoinHandle<()>>,
     /// Harness home resolved from this run's launch environment.
     pub harness_home: Option<PathBuf>,
@@ -136,7 +226,6 @@ pub struct Process {
     /// Wall-clock spawn time used to validate the Claude PID registry record.
     pub spawned_at: SystemTime,
     exit_code: Option<i32>,
-    pub started: Instant,
     pub finished: Option<Instant>,
     /// When SIGTERM was sent (`terminate`): the start of the grace window the
     /// supervisor measures before escalating to SIGKILL.
@@ -459,7 +548,7 @@ impl Process {
         let writer = pair.master.take_writer().map_err(io::Error::other)?;
 
         let parser = Arc::new(FairMutex::new(Emulator::new(rows, cols, scrollback)));
-        let last_activity = Arc::new(Mutex::new(Instant::now()));
+        let activity = Arc::new(Mutex::new(Activity::new(Instant::now())));
 
         // The writer channel exists before the reader thread because the
         // reader forwards probe replies (CPR and friends) through it.
@@ -468,7 +557,7 @@ impl Process {
 
         let handle = {
             let parser = Arc::clone(&parser);
-            let last_activity = Arc::clone(&last_activity);
+            let activity = Arc::clone(&activity);
             let waker = Arc::clone(waker);
             let input_tx = input_tx.clone();
             let pending = Arc::clone(&pending_write);
@@ -484,15 +573,17 @@ impl Process {
                             break;
                         }
                         Ok(n) => {
+                            // Update activity before parsing so we can't
+                            // display output we haven't accounted for yet.
+                            if let Ok(mut a) = activity.lock() {
+                                a.output(Instant::now());
+                            }
                             let replies = parser.lock().process(&buf[..n]);
                             if !replies.is_empty() {
                                 // Probe replies answer the child through the
                                 // same writer worker as client input, keeping
                                 // PTY writes off this thread.
                                 forward_probe_replies(&input_tx, &pending, replies);
-                            }
-                            if let Ok(mut t) = last_activity.lock() {
-                                *t = Instant::now();
                             }
                             // Screen advanced: nudge the core to ship it.
                             signal(&waker);
@@ -519,7 +610,7 @@ impl Process {
             pending_write,
             pid,
             parser,
-            last_activity,
+            activity,
             handle: Some(handle),
             harness_home: None,
             capture_file: None,
@@ -528,7 +619,6 @@ impl Process {
             conversation: false,
             spawned_at: SystemTime::now(),
             exit_code: None,
-            started: Instant::now(),
             finished: None,
             term_sent: None,
             kill_sent: false,
@@ -647,31 +737,41 @@ impl Process {
         self.reaped
     }
 
-    /// Return the dashboard lifecycle: `Ok` or `Failed` after `poll_exit` latches
-    /// the leader's exit, `Idle` after `idle_after` without PTY output, or `Active`
-    /// otherwise. Compute it for each snapshot; do not store it.
-    pub fn lifecycle(&self, now: Instant, idle_after: Duration) -> Lifecycle {
-        if self.finished.is_some() {
-            return if self.exit_code == Some(0) {
-                Lifecycle::Ok
-            } else {
-                Lifecycle::Failed
+    /// Compute the lifecycle and ages at `now` for each snapshot. Once we
+    /// record the leader's exit in `poll_exit`, report `Ok` or `Failed`.
+    /// Otherwise, report `Idle` after more than `IDLE_AFTER` without output
+    /// and `Active` up to and including that threshold.
+    ///
+    /// Read the activity record once. With two reads, we could report `Idle`
+    /// with the ages of a newly active task. On a poisoned lock, report
+    /// `Active` with both ages at zero to avoid reporting `Idle` indefinitely.
+    pub fn status(&self, now: Instant) -> Status {
+        if let Some(finished) = self.finished {
+            return Status {
+                lifecycle: if self.exit_code == Some(0) {
+                    Lifecycle::Ok
+                } else {
+                    Lifecycle::Failed
+                },
+                active_ago: None,
+                quiet_ago: None,
+                finished_ago: Some(now.duration_since(finished)),
             };
         }
-        if self.quiet_for(now) > idle_after {
-            Lifecycle::Idle
-        } else {
-            Lifecycle::Active
-        }
-    }
-
-    /// Time since the reader thread last saw PTY output. Zero when the
-    /// activity lock is poisoned, so a run whose reader died mid-update
-    /// reads as just-active, never as stuck-idle.
-    pub fn quiet_for(&self, now: Instant) -> Duration {
-        self.last_activity
+        let activity = self
+            .activity
             .lock()
-            .map_or(Duration::ZERO, |t| now.duration_since(*t))
+            .map_or_else(|_| Activity::new(now), |a| *a);
+        Status {
+            lifecycle: if activity.idle(now) {
+                Lifecycle::Idle
+            } else {
+                Lifecycle::Active
+            },
+            active_ago: Some(activity.active_for(now)),
+            quiet_ago: Some(activity.quiet_for(now)),
+            finished_ago: None,
+        }
     }
 
     /// Flush an expired `?2026` synchronized update so a stalled child's
@@ -712,15 +812,24 @@ impl Process {
             .collect()
     }
 
-    pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
-        self.master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(io::Error::other)?;
+    /// Resize the PTY and grid at `now`. Compare the requested size with the
+    /// PTY size because users can resize the PTY independently with `stty`.
+    /// For an identical size, skip the redraw window since we won't trigger
+    /// `SIGWINCH`. Otherwise, allow `REDRAW_WINDOW` for a full-screen redraw.
+    pub fn resize(&self, rows: u16, cols: u16, now: Instant) -> io::Result<()> {
+        let size = PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        // Open the window first. We can receive a redraw during the resize.
+        if self.master.get_size().ok() != Some(size)
+            && let Ok(mut a) = self.activity.lock()
+        {
+            a.resized(now);
+        }
+        self.master.resize(size).map_err(io::Error::other)?;
         self.parser.lock().resize(rows, cols);
         Ok(())
     }

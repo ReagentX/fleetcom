@@ -15,6 +15,7 @@ compile_error!("fleetcom supports Unix platforms only.");
 
 // Terminal-attached client.
 mod app;
+mod bar;
 mod editbuf;
 mod selection;
 mod ui;

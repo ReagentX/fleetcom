@@ -10,8 +10,8 @@
 //!
 //! - `FRAME_MIN`: coalesce continuous output (a watched `yes`) into at most one
 //!   screen per interval.
-//! - `FALLBACK`: update time-based dashboard state (`started_ago`, the Active→Idle
-//!   edge) without an event, and bound repaint delay after a missed wake.
+//! - `FALLBACK`: refresh row ages and check for idle tasks even without an
+//!   event. Limit the delay before repainting after a missed wake.
 
 use std::{
     sync::{
@@ -61,9 +61,8 @@ pub enum LoopExit {
 /// `yes` can induce. Interactive echo is sparse, so it never waits the full interval.
 const FRAME_MIN: Duration = Duration::from_millis(8);
 
-/// Idle backstop: with nothing queued, tick this often anyway so time-based
-/// dashboard state advances (`started_ago` and the Active→Idle edge) without
-/// an event. It also bounds repaint delay after a missed wake.
+/// Tick at least this often to update row ages and check for idle tasks even
+/// without new events. After a missed wake, wait at most this long to repaint.
 const FALLBACK: Duration = Duration::from_millis(200);
 
 /// How long to block before the next tick is due: respect the frame floor while work is

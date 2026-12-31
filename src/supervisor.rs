@@ -23,11 +23,8 @@ use crate::{
         TaskView, UNASSIGNED, env_get,
     },
     session::{self, EntryKind, SessionConfig, SessionEntry},
-    task::{Exec, Process, Task, WriteRefused},
+    task::{Exec, Process, Status, Task, WriteRefused},
 };
-
-/// Quiet period after which a live task becomes idle.
-const IDLE_AFTER: Duration = Duration::from_secs(10);
 
 /// Per-dimension PTY size limit. Resizes are clamped to `[1, MAX_DIM]` to keep
 /// grid dimensions valid and memory bounded.
@@ -574,7 +571,7 @@ impl Supervisor {
                     self.cols = (MAX_CELLS / u32::from(self.rows)) as u16;
                 }
                 for p in self.tasks.iter().filter_map(|t| t.process.as_ref()) {
-                    let _ = p.resize(self.rows, self.cols);
+                    let _ = p.resize(self.rows, self.cols, Instant::now());
                 }
             }
             Command::Watch { id, attached } => {
@@ -733,7 +730,7 @@ impl Supervisor {
             .map(|t| {
                 // Skip grid operations and age calculations for a stopped task:
                 // no process has run under the row.
-                let (lifecycle, started_ago, quiet_ago, finished_ago) = match &t.process {
+                let status = match &t.process {
                     Some(p) => {
                         p.flush_expired_sync();
                         // Drain all tasks so stores from inactive tasks cannot be
@@ -742,14 +739,14 @@ impl Supervisor {
                         if forwarding == Some(t.id) {
                             clipboard = Some((t.id, stores));
                         }
-                        (
-                            p.lifecycle(now, IDLE_AFTER),
-                            Some(now.duration_since(p.started)),
-                            p.finished.is_none().then(|| p.quiet_for(now)),
-                            p.finished.map(|f| now.duration_since(f)),
-                        )
+                        p.status(now)
                     }
-                    None => (Lifecycle::Stopped, None, None, None),
+                    None => Status {
+                        lifecycle: Lifecycle::Stopped,
+                        active_ago: None,
+                        quiet_ago: None,
+                        finished_ago: None,
+                    },
                 };
                 TaskView {
                     id: t.id,
@@ -760,12 +757,12 @@ impl Supervisor {
                     managed: t.harness.is_some(),
                     group: t.group.clone(),
                     name: t.name.clone(),
-                    lifecycle,
+                    lifecycle: status.lifecycle,
                     upgrade: binary_stale(t, &self.binaries).then(|| UPGRADE_AVAILABLE.into()),
                     preview: t.resolve_preview(now),
-                    started_ago,
-                    quiet_ago,
-                    finished_ago,
+                    active_ago: status.active_ago,
+                    quiet_ago: status.quiet_ago,
+                    finished_ago: status.finished_ago,
                 }
             })
             .collect();

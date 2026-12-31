@@ -27,6 +27,8 @@ Group tasks by state (In use / Running / Idle / Completed), working directory, o
 
 When a running task produces no PTY output for 10 s, `fleetcom` marks it Idle and changes its glyph from `✻` to `∙`. In state grouping, `fleetcom` moves its row under Idle on the same refresh. Within directory and custom sections, row order is preserved. A task such as `top`, with output every 1–2 s, stays under Running with `✻`.
 
+When you resize your terminal, we resize each task's PTY. For 1 s after each resize, we treat any output we receive from an idle task as a redraw. You see the updated screen, but we keep the task Idle without resetting its age. For active tasks, we count all output because we can't distinguish a redraw from work in progress.
+
 ## Agent activity
 
 You can go several seconds without seeing any PTY output during an active turn. To distinguish an active turn (`●`) from an idle agent, we check two sources in order.
