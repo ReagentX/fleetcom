@@ -41,7 +41,7 @@ In those probes, no environment additions from an intermediate shell were lost.
 
 ## Capture state and isolation
 
-We install hooks, notifiers, extension modules, and title commands once per runtime root. Since you can launch an agent in a different directory, we pass absolute paths to these assets. If you set `FLEETCOM_RUNTIME_DIR` to a relative path, we resolve it against the daemon's working directory. Without an override, we use the platform runtime or cache directory, partitioned by session directory.
+We install hooks, notifiers, extension modules, and title commands once per runtime root. Since you can launch an agent in a different directory, we pass absolute paths to these assets. We resolve a relative `FLEETCOM_RUNTIME_DIR` against the daemon's working directory. If you leave `FLEETCOM_RUNTIME_DIR` unset, we use the platform runtime or cache directory, partitioned by session directory.
 
 For each supervisor installation, `fleetcom` creates a private mode-`0700` `<root>/<pid>-<nonce>` namespace with:
 
@@ -188,7 +188,7 @@ After each turn, Codex invokes the notify script with `agent-turn-complete` JSON
 The script validates through `"$FLEETCOM_BINARY" --codex-notify-v1 "$1"`, an internal mode of the daemon's binary:
 
 1. Accept only an `agent-turn-complete` payload with a strict UUID `thread-id`.
-2. Resolve the Codex home from the launch environment (`CODEX_HOME`, then `$HOME/.codex`).
+2. Check `CODEX_HOME`, then `$HOME/.codex`, in the launch environment. Treat empty values for `CODEX_HOME` and `HOME` as unset.
 3. Find the notified thread's rollout under `<codex-home>/sessions/<YYYY>/<MM>/<DD>/`, and read its first line.
 4. Use the thread's own ID for a root, or the root ID recorded in a sub-agent's header.
 
@@ -445,7 +445,7 @@ Implement `Harness` in [`src/harness/mod.rs`](../src/harness/mod.rs) for each to
 - `refused_resume`: check the exit code and final screen for a refusal to resume the requested ID. We skip this check if we read any capture data, even an invalid payload, or if we cannot verify the same home and binary on rerun. Return `true` to discard the ID and start fresh. Return `false` by default.
 - `resolve_home`: locate the configuration directory for instrumentation, capture parsing, or registry lookups. Return `None` by default.
 
-Pass the launch environment to `resolve_home`. For Claude and Codex, check the explicit override first, then the tool's dot directory under `$HOME`. Store the resolved path with the task so you can look up Claude registry records and Codex rollouts under the launch-time home after a reconnect.
+Pass the launch environment to `resolve_home`. For Claude and Codex, check the tool's override first, then its dot directory under `$HOME`. Skip empty values for both the override and `HOME`. Store the resolved path with the task so you can look up Claude registry records and Codex rollouts under the launch-time home after a reconnect.
 
 Without an override or `$HOME`, use the supervisor's platform home for those lookups and for Codex configuration.
 

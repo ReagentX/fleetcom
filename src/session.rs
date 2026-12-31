@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    harness,
+    harness, path,
     protocol::{RecoveryEntry, bool_flag, insert_opt_str, opt_str},
     task::{pid_is_dead, positive_pid},
 };
@@ -111,13 +111,26 @@ fn sanitize(name: &str) -> String {
     out
 }
 
-/// Resolve `<config root>/sessions`. Prefer the caller-supplied `root`: the
-/// supervisor passes the connecting client's [`FLEETCOM_CONFIG_DIR`]. Otherwise,
-/// use that variable from this process's environment, falling back to
-/// `dirs::config_dir()/fleetcom`.
+/// Resolve `<config root>/sessions`. Prefer the connecting client's `root`.
+/// Otherwise, check [`FLEETCOM_CONFIG_DIR`] in this process's environment.
+/// For an unset or empty value, use `dirs::config_dir()/fleetcom`.
 pub fn sessions_dir(root: Option<PathBuf>) -> Option<PathBuf> {
-    root.or_else(|| std::env::var(FLEETCOM_CONFIG_DIR).ok().map(PathBuf::from))
-        .or_else(|| dirs::config_dir().map(|c| c.join("fleetcom")))
+    resolve_sessions_dir(
+        root,
+        std::env::var(FLEETCOM_CONFIG_DIR).ok(),
+        dirs::config_dir(),
+    )
+}
+
+/// Choose `root`, then nonempty `env_dir`, then `<platform>/fleetcom`.
+/// Append `sessions` to the first available path.
+fn resolve_sessions_dir(
+    root: Option<PathBuf>,
+    env_dir: Option<String>,
+    platform: Option<PathBuf>,
+) -> Option<PathBuf> {
+    root.or_else(|| env_dir.and_then(path::from_env_value))
+        .or_else(|| platform.map(|c| c.join("fleetcom")))
         .map(|base| base.join("sessions"))
 }
 
@@ -1299,6 +1312,45 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         save_in(&dir, "keys", &cfg).unwrap();
         assert_eq!(mode(&file), 0o600);
+    }
+
+    /// Pass each directory explicitly to test precedence independently of
+    /// our environment.
+    #[test]
+    fn sessions_dir_resolution_order() {
+        let resolve = |root: Option<&str>, env_dir: Option<&str>, platform: Option<&str>| {
+            resolve_sessions_dir(
+                root.map(PathBuf::from),
+                env_dir.map(str::to_string),
+                platform.map(PathBuf::from),
+            )
+        };
+        let dir = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(
+            resolve(Some("/root"), Some("/env"), Some("/platform")),
+            dir("/root/sessions")
+        );
+        assert_eq!(
+            resolve(None, Some("/env"), Some("/platform")),
+            dir("/env/sessions")
+        );
+        for unset in [None, Some("")] {
+            assert_eq!(
+                resolve(None, unset, Some("/platform")),
+                dir("/platform/fleetcom/sessions"),
+                "{unset:?}"
+            );
+            assert_eq!(resolve(None, unset, None), None, "{unset:?}");
+        }
+        // Preserve relative paths and whitespace.
+        assert_eq!(
+            resolve(None, Some("rel"), Some("/platform")),
+            dir("rel/sessions")
+        );
+        assert_eq!(
+            resolve(None, Some(" "), Some("/platform")),
+            dir(" /sessions")
+        );
     }
 
     /// Session directories are created private and existing permissive session

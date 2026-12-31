@@ -1,17 +1,22 @@
-//! Test daemon shutdown while a client remains attached. Whether the test sends
-//! SIGTERM directly or runs `fleetcom --kill`, the daemon must kill each task's
-//! process group, remove its socket, and exit.
+//! With a client attached, send SIGTERM directly or run `fleetcom --kill`.
+//! In both cases, check for termination of each task's process group,
+//! removal of the socket, and daemon exit.
+//!
+//! With an empty `FLEETCOM_RUNTIME_DIR`, verify that we refuse to start
+//! or kill a daemon.
 
 mod common;
 
 use std::{
-    process::{Command, Stdio},
+    io::Read,
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
     time::Duration,
 };
 
 use nix::sys::signal::kill;
 
-use common::{spawn_task, start_daemon, stop_daemon, wait_until};
+use common::{KillOnDrop, scratch, spawn_task, start_daemon, stop_daemon, wait_until};
 
 #[test]
 fn kill_works_while_a_client_is_attached() {
@@ -93,4 +98,67 @@ fn sigterm_kills_daemon_and_its_tasks() {
 
     // Assert that clean shutdown removed the socket.
     assert!(!sock.exists(), "socket file left behind");
+}
+
+/// Run without a terminal and with an empty `FLEETCOM_RUNTIME_DIR`.
+/// Return the exit status and stderr.
+///
+/// Clear the environment and point every fallback at `root` so we can't
+/// reach the user's daemon even if we accept the empty value. Kill the
+/// child on timeout in case we started a persistent daemon.
+fn run_with_empty_runtime_dir(root: &Path, args: &[&str]) -> (ExitStatus, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fleetcom"));
+    cmd.args(args)
+        .env_clear()
+        .env("FLEETCOM_RUNTIME_DIR", "")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for fallback in ["XDG_RUNTIME_DIR", "TMPDIR", "HOME", "FLEETCOM_CONFIG_DIR"] {
+        cmd.env(fallback, root);
+    }
+    let mut child = KillOnDrop(cmd.spawn().unwrap());
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            child.0.try_wait().is_ok_and(|s| s.is_some())
+        }),
+        "{args:?} kept running"
+    );
+    let mut stderr = String::new();
+    let mut pipe = child.0.stderr.take().unwrap();
+    pipe.read_to_string(&mut stderr).unwrap();
+    (child.0.wait().unwrap(), stderr)
+}
+
+/// Reject an empty override before creating any files or checking for
+/// a terminal, including with `--foreground`.
+#[test]
+fn an_empty_runtime_dir_is_refused_before_anything_is_created() {
+    for args in [&["--kill"][..], &["--daemon"], &["--foreground"], &[]] {
+        let root = scratch("empty_runtime");
+        let (status, stderr) = run_with_empty_runtime_dir(&root, args);
+        assert_eq!(
+            stderr, "fleetcom: FLEETCOM_RUNTIME_DIR is empty; unset it or set it to a directory\n",
+            "{args:?}"
+        );
+        assert_eq!(status.code(), Some(1), "{args:?}");
+        let created: Vec<_> = std::fs::read_dir(&*root).unwrap().collect();
+        assert!(created.is_empty(), "{args:?} created {created:?}");
+    }
+}
+
+/// Ignore the override in modes without a runtime directory.
+#[test]
+fn an_empty_runtime_dir_does_not_affect_the_other_modes() {
+    let root = scratch("empty_runtime_other");
+    for args in [&["--help"][..], &["--version"]] {
+        let (status, stderr) = run_with_empty_runtime_dir(&root, args);
+        assert!(status.success(), "{args:?}: {stderr}");
+    }
+    // Expect a silent rejection (status 1) for these invalid capture inputs.
+    for args in [&["--codex-notify-v1", "{}"], &["--agy-state-v1", "1"]] {
+        let (_, stderr) = run_with_empty_runtime_dir(&root, args);
+        assert_eq!(stderr, "", "{args:?}");
+    }
 }

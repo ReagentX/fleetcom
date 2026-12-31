@@ -16,7 +16,7 @@ use std::{
 use super::{
     BINARY_ENV, CAPTURE_ENV, CapturePaths, Harness, SpawnPlan, capture_id, is_uuid, replace_slot,
 };
-use crate::task::positive_pid;
+use crate::{path, task::positive_pid};
 
 /// Keep the conversation in the task's process. With `sharedServer` or `agentViewOnStart`
 /// enabled, we could otherwise connect to a shared server and leave a turn running after
@@ -91,7 +91,7 @@ pub fn record_state(
     state: impl Read,
     env: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Option<String> {
-    let capture = env(CAPTURE_ENV).filter(|p| !p.as_os_str().is_empty())?;
+    let capture = env(CAPTURE_ENV).and_then(path::from_env_value)?;
     let pid = positive_pid(pid)?;
     let id = capture_id(&jzon::parse(&read_state(state)?).ok()?, "conversation_id")?;
     replace_slot(&capture, &format!("{pid}\n{id}")).ok()?;

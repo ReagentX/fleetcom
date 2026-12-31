@@ -2151,17 +2151,42 @@ fn unencodable_modifiers_and_keys_are_dropped() {
     );
 }
 
-/// Refuse an oversized attached paste before sending it would close the connection.
+/// Accept a paste of exactly `MAX_PASTE` bytes. With one more byte, warn
+/// in the attached bar and send nothing to avoid closing the connection.
 #[test]
-fn oversized_paste_is_refused_with_a_status_line() {
+fn oversized_paste_is_refused_in_the_attached_bar() {
+    use crate::{emulator::Emulator, preview::ScreenFacts};
+
+    // Read the attached bar from the last row of the rendered screen.
+    let bar = |app: &mut App| {
+        let mut screen = Emulator::new(app.rows, app.cols, 0);
+        screen.process(painted(app).as_bytes());
+        screen.live_rows().pop().unwrap()
+    };
     let mut app = attached_stub(1);
-    app.on_paste(&"x".repeat(MAX_PASTE + 1));
-    let status = app.status.clone().unwrap_or_default();
-    // MiB values are truncated, so both sizes display as 8 MiB.
-    assert_eq!(status, "paste dropped: 8 MiB exceeds the 8 MiB limit");
-    // The boundary value is accepted.
+    app.views = vec![view(1, crate::testutil::here(), false, None)];
+    let sent = app.record_sends();
+
     app.on_paste(&"x".repeat(MAX_PASTE));
-    assert!(app.status.is_none(), "boundary paste must not be refused");
+    assert!(
+        matches!(&sent.lock().unwrap()[..], [Command::Paste { id: 1, bytes }] if bytes.len() == MAX_PASTE),
+        "a paste of exactly the limit must reach the task whole"
+    );
+    let before = bar(&mut app);
+    assert!(before.contains("[attached]"), "{before:?}");
+    assert!(!before.contains("paste dropped"), "{before:?}");
+
+    sent.lock().unwrap().clear();
+    app.on_paste(&"x".repeat(MAX_PASTE + 1));
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "a refused paste must not be sent"
+    );
+    let after = bar(&mut app);
+    assert!(
+        after.contains("paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+        "{after:?}"
+    );
 }
 
 /// Insert a paste into a text-entry mode as one string with control characters

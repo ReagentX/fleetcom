@@ -24,6 +24,7 @@ use super::{
     BINARY_ENV, CAPTURE_ENV, CapturePaths, Harness, NOTIFY_CHAIN_ENV, SpawnPlan, capture_id,
     env_home, home_root, is_uuid, replace_slot,
 };
+use crate::path;
 
 /// Use embedded mode to keep the conversation in the task's process, under `fleetcom`
 /// supervision. Since codex 0.157.0, launch with `--no-daemon` to avoid connecting to
@@ -128,7 +129,7 @@ const CAPTURE_OFF: &str = "codex capture unavailable";
 /// payload is not an `agent-turn-complete` for a strict thread ID, classification in
 /// [`root_thread`] fails, or the write fails. Replace the slot only with an accepted root.
 pub fn record_arrival(payload: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<String> {
-    let capture = env(CAPTURE_ENV).filter(|p| !p.as_os_str().is_empty())?;
+    let capture = env(CAPTURE_ENV).and_then(path::from_env_value)?;
     let root = arrival_root(payload, Codex.resolve_home(env).as_deref())?;
     replace_slot(&capture, &root).ok()?;
     Some(root)
@@ -916,7 +917,7 @@ mod tests {
                 "{capture:?}"
             );
         }
-        // Do not write beside the store, where an empty path could resolve.
+        // Check for stray files alongside `sessions/`.
         assert_eq!(siblings(&home.join("sessions")), ["sessions"]);
     }
 

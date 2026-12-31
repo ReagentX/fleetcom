@@ -308,8 +308,8 @@ pub struct App {
     pub session_page: SessionPage,
     /// Selection in the recovery list, clamped independently of `session_sel`.
     pub recovery_sel: usize,
-    /// One-line status message for daemon events, reconnect and paste outcomes, or
-    /// the ignored-scrollback warning. Clear it on the next key.
+    /// One-line status message for daemon events, reconnect outcomes, or the
+    /// ignored-scrollback warning. Clear it on the next key.
     pub status: Option<String>,
     /// Ephemeral notice text, priority, and creation time.
     notice: Option<(String, NoticeLevel, Instant)>,
@@ -1036,7 +1036,7 @@ impl App {
         }
     }
 
-    fn on_resize(&mut self, rows: u16, cols: u16) {
+    pub(super) fn on_resize(&mut self, rows: u16, cols: u16) {
         // A terminal resize invalidates the selected pane coordinates.
         self.selection = None;
         self.rows = rows;
@@ -1765,11 +1765,15 @@ impl App {
             Mode::Attached => {
                 // Avoid closing the client connection with an oversized frame.
                 if s.len() > MAX_PASTE {
-                    self.status = Some(format!(
-                        "paste dropped: {} exceeds the {} limit",
-                        crate::format::bytes(s.len()),
-                        crate::format::bytes(MAX_PASTE)
-                    ));
+                    // Use a notice here. We don't display `status` while attached.
+                    self.set_notice(
+                        format!(
+                            "paste dropped: {} exceeds the {} limit",
+                            crate::format::bytes(s.len()),
+                            crate::format::bytes(MAX_PASTE)
+                        ),
+                        NoticeLevel::Warning,
+                    );
                     return;
                 }
                 if let Some(id) = self.focused_id {

@@ -1705,6 +1705,24 @@ fn load_skips_over_length_commands() {
     );
 }
 
+/// Treat an empty `FLEETCOM_CONFIG_DIR` as unset. Stop at `launch_env_path`
+/// to avoid using the user's session directory. We check for an empty
+/// `FLEETCOM_RUNTIME_DIR` separately before connecting.
+#[test]
+fn an_empty_config_dir_in_the_launch_context_counts_as_unset() {
+    let resolve = |value: &str| {
+        sup_ctx(LaunchContext {
+            env: vec![(session::FLEETCOM_CONFIG_DIR.into(), value.into())],
+            cwd: here(),
+        })
+        .launch_env_path(session::FLEETCOM_CONFIG_DIR)
+    };
+    assert_eq!(resolve(""), None);
+    for kept in ["/abs", "rel", " "] {
+        assert_eq!(resolve(kept), Some(PathBuf::from(kept)));
+    }
+}
+
 /// Spawns inherit only the installed launch-context environment.
 #[test]
 fn spawn_uses_the_launch_context_env_not_the_process_env() {
@@ -2086,6 +2104,7 @@ fn upgrades(s: &mut Supervisor) -> BTreeMap<u64, Option<String>> {
 /// binary anew when starting a stopped or finished managed task with `r`.
 #[test]
 fn upgrade_marks_only_live_managed_runs_whose_binary_changed() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("upgrade_detect");
     let bin = dir.join("bin");
     install_resident_claude(&bin);
@@ -2119,11 +2138,14 @@ fn upgrade_marks_only_live_managed_runs_whose_binary_changed() {
     want.insert(live, Some(UPGRADE_AVAILABLE.into()));
     assert_eq!(upgrades(&mut s), want, "only the live managed run is stale");
 
-    std::fs::remove_file(bin.join("claude")).unwrap();
+    // Clear the execute bits to exclude the binary from lookup. On macOS,
+    // we risk losing the new process to SIGKILL if we unlink the binary.
+    // See `upgrade_rechecks_the_binary_before_terminating`.
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
         upgrades(&mut s),
         none(&all),
-        "with no binary on PATH, nothing is known to be newer"
+        "with no executable on PATH, nothing is known to be newer"
     );
 }
 

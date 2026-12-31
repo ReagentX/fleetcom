@@ -15,7 +15,13 @@ version = "0.0.0"
 # Disable the unused serde integration.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 base64 = "=0.22.1"
-crossterm = "=0.29.0"
+# With the default Unix event source, we can miss a resize when we read input
+# first in the same poll. Use `use-dev-tty` to pick up the pending resize on
+# a subsequent poll. Before dropping the feature, run `tests/client_resize.rs`
+# against a release with the fix (crossterm PRs #1154 and #1181).
+# With `use-dev-tty`, pass a nonzero timeout to `event::poll`. At zero we can
+# only see events already queued in the reader (crossterm issue #839).
+crossterm = { version = "=0.29.0", features = ["use-dev-tty"] }
 dirs = "=7.0.0"
 jzon = "=0.12.5"
 # Match portable-pty's `nix` requirement to avoid duplicate versions.

@@ -33,6 +33,8 @@ use std::{
 pub use agy::record_state;
 pub use codex::record_arrival;
 
+use crate::path;
+
 /// Environment variable naming the capture file used by injected assets.
 pub const CAPTURE_ENV: &str = "FLEETCOM_CAPTURE_FILE";
 
@@ -117,14 +119,19 @@ pub trait Harness: Sync {
     }
 }
 
-/// Resolve a tool-specific override before the launch environment's home.
-/// Without either, the consumer applies [`home_root`]'s platform fallback.
+/// Check the tool's override, then `dot_dir` under the launch-time `HOME`.
+/// Return `None` without either so callers can use [`home_root`] for the
+/// platform default.
+///
+/// Treat empty values as unset, as in Claude 2.1.358 and Codex 0.180.0.
+/// Otherwise, we'd look for files relative to the current directory.
 fn env_home(
     env: &dyn Fn(&str) -> Option<PathBuf>,
     override_var: &str,
     dot_dir: &str,
 ) -> Option<PathBuf> {
-    env(override_var).or_else(|| Some(env("HOME")?.join(dot_dir)))
+    let set = |key| env(key).and_then(path::from_env_value);
+    set(override_var).or_else(|| Some(set("HOME")?.join(dot_dir)))
 }
 
 /// Use the launch-time configuration root, falling back to this process's
@@ -465,6 +472,41 @@ mod tests {
         assert!(!is_uuid("my session name"));
         assert!(!is_uuid("/tmp/evil; rm -rf ~"));
         assert!(!is_uuid(""));
+    }
+
+    /// Skip empty values at both steps. Without an override or `HOME`,
+    /// expect `None` so we can fall back to [`home_root`].
+    #[test]
+    fn resolve_home_treats_empty_variables_as_unset() {
+        let cases: [(&dyn Harness, &str, &str); 2] = [
+            (&claude::Claude, "CLAUDE_CONFIG_DIR", ".claude"),
+            (&codex::Codex, "CODEX_HOME", ".codex"),
+        ];
+        for (harness, var, dot_dir) in cases {
+            let resolve = |override_dir: Option<&str>, home: Option<&str>| {
+                harness.resolve_home(&|key| match key {
+                    "HOME" => home.map(PathBuf::from),
+                    k if k == var => override_dir.map(PathBuf::from),
+                    _ => None,
+                })
+            };
+            let under_home = Some(Path::new("/home/u").join(dot_dir));
+
+            assert_eq!(resolve(None, Some("/home/u")), under_home, "{var}");
+            assert_eq!(resolve(Some(""), Some("/home/u")), under_home, "{var}");
+            for unset in [None, Some("")] {
+                assert_eq!(resolve(unset, Some("")), None, "{var}={unset:?}");
+                assert_eq!(resolve(unset, None), None, "{var}={unset:?}");
+            }
+            // Keep any other value verbatim, relative paths and whitespace included.
+            for kept in ["/cfg", "rel", " "] {
+                assert_eq!(
+                    resolve(Some(kept), Some("")),
+                    Some(PathBuf::from(kept)),
+                    "{var}"
+                );
+            }
+        }
     }
 
     #[test]

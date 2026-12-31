@@ -1,6 +1,17 @@
-//! Filesystem-independent path helpers for display and session resolution.
+//! Filesystem-independent path helpers for display, session resolution, and
+//! path-valued environment variables.
 
 use std::path::{Component, Path, PathBuf};
+
+/// Return `None` for an empty environment variable. Preserve every other
+/// value verbatim, including relative paths and whitespace.
+///
+/// We can't open an empty path. If we append a filename to one, we look
+/// for the file in the current directory.
+pub fn from_env_value(value: impl Into<PathBuf>) -> Option<PathBuf> {
+    let path = value.into();
+    (!path.as_os_str().is_empty()).then_some(path)
+}
 
 /// Shorten a path for display: `$HOME` collapses to `~`. Everything else stays
 /// absolute, so two directories never render as the same label.
@@ -19,11 +30,13 @@ pub fn abbreviate(path: &Path) -> String {
     s.into_owned()
 }
 
-/// Expand a leading `~` (alone or `~/…`) to `$HOME`.
-fn expand_tilde(s: &str) -> String {
+/// Expand `~` and `~/…` using `home`. With `home` unset or empty, leave
+/// `~` intact so we don't expand `~/x` to `/x`.
+fn expand_tilde(s: &str, home: Option<&str>) -> String {
     if let Some(rest) = s.strip_prefix('~')
         && (rest.is_empty() || rest.starts_with('/'))
-        && let Ok(home) = std::env::var("HOME")
+        && let Some(home) = home
+        && !home.is_empty()
     {
         return format!("{home}{rest}");
     }
@@ -54,7 +67,7 @@ fn lexical_clean(p: &Path) -> PathBuf {
 
 /// Resolve `~` and relative paths against `base`, then clean them lexically.
 pub fn resolve(base: &Path, s: &str) -> PathBuf {
-    let expanded = expand_tilde(s);
+    let expanded = expand_tilde(s, std::env::var("HOME").ok().as_deref());
     let p = if expanded.is_empty() {
         base.to_path_buf()
     } else if Path::new(&expanded).is_absolute() {
@@ -88,5 +101,26 @@ mod tests {
         );
         // relative input resolves against base, then collapses
         assert_eq!(resolve(base, "sub/.."), PathBuf::from("/base"));
+    }
+
+    #[test]
+    fn expand_tilde_requires_a_nonempty_home() {
+        assert_eq!(expand_tilde("~", Some("/home/u")), "/home/u");
+        assert_eq!(expand_tilde("~/x", Some("/home/u")), "/home/u/x");
+        for home in [None, Some("")] {
+            assert_eq!(expand_tilde("~", home), "~", "{home:?}");
+            assert_eq!(expand_tilde("~/x", home), "~/x", "{home:?}");
+        }
+        // Leave `~user` intact.
+        assert_eq!(expand_tilde("~other/x", Some("/home/u")), "~other/x");
+    }
+
+    /// Preserve whitespace and relative paths.
+    #[test]
+    fn from_env_value_rejects_only_the_empty_string() {
+        assert_eq!(from_env_value(""), None);
+        for kept in ["/abs", "rel", ".", " "] {
+            assert_eq!(from_env_value(kept), Some(PathBuf::from(kept)));
+        }
     }
 }
