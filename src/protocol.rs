@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use crate::frame::{KIND_CONTROL, KIND_HELLO, KIND_SCREEN};
 
 /// Wire-protocol version; mismatched peers are rejected during the handshake.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// Reserved dashboard label for tasks without a custom group.
 pub const UNASSIGNED: &str = "Unassigned";
@@ -422,10 +422,11 @@ pub struct TaskView {
     pub upgrade: Option<String>,
     /// The dashboard preview, resolved by the core at snapshot time.
     pub preview: Preview,
-    /// Time since launch of the current run; `None` for a stopped task, which
-    /// has no run.
-    pub started_ago: Option<Duration>,
-    /// Time since the last PTY output; `Some` only while the task is live.
+    /// Time since the latest stretch of output began: at launch, or at the first
+    /// output after the idle window. `Some` only while the task is live.
+    pub active_ago: Option<Duration>,
+    /// Time since the last output; `Some` only while the task is live. Neither
+    /// live age counts an idle task's redraw after a resize as output.
     pub quiet_ago: Option<Duration>,
     /// Time since the exit latched; `Some` only once the task is finished.
     pub finished_ago: Option<Duration>,
@@ -934,9 +935,9 @@ pub fn encode_event(ev: &Event) -> (u8, Vec<u8>) {
                 // Include `working` on the wire. The dashboard has no `rule` field from
                 // which to derive it.
                 let _ = o.insert("working", tv.preview.working);
-                // Include `started_ms` for any run, `quiet_ms` while live, and
-                // `finished_ms` once finished. Omit all ages for stopped tasks.
-                insert_opt_ms(&mut o, "started_ms", tv.started_ago);
+                // Include `active_ms` and `quiet_ms` while live and `finished_ms`
+                // once finished. Omit all ages for stopped tasks.
+                insert_opt_ms(&mut o, "active_ms", tv.active_ago);
                 insert_opt_ms(&mut o, "quiet_ms", tv.quiet_ago);
                 insert_opt_ms(&mut o, "finished_ms", tv.finished_ago);
                 // Encode the notice only when set.
@@ -1026,7 +1027,7 @@ pub fn decode_event(kind: u8, payload: &[u8]) -> Option<Event> {
                                 working: tv["working"].as_bool()?,
                                 awaits_user: false,
                             },
-                            started_ago: opt_ms(&tv["started_ms"])?,
+                            active_ago: opt_ms(&tv["active_ms"])?,
                             quiet_ago: opt_ms(&tv["quiet_ms"])?,
                             finished_ago: opt_ms(&tv["finished_ms"])?,
                         });

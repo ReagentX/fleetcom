@@ -10,7 +10,7 @@
 //!
 //! - `FRAME_MIN`: coalesce continuous output (a watched `yes`) into at most one
 //!   screen per interval.
-//! - `FALLBACK`: update time-based dashboard state (`started_ago`, the Active→Idle
+//! - `FALLBACK`: update time-based dashboard state (row ages, the Active→Idle
 //!   edge) without an event, and bound repaint delay after a missed wake.
 
 use std::{
@@ -62,7 +62,7 @@ pub enum LoopExit {
 const FRAME_MIN: Duration = Duration::from_millis(8);
 
 /// Idle backstop: with nothing queued, tick this often anyway so time-based
-/// dashboard state advances (`started_ago` and the Active→Idle edge) without
+/// dashboard state advances (row ages and the Active→Idle edge) without
 /// an event. It also bounds repaint delay after a missed wake.
 const FALLBACK: Duration = Duration::from_millis(200);
 

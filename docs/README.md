@@ -100,7 +100,7 @@ Press `n`, enter a command, and press `Enter`. The command is started in its own
   ↑↓ select · enter attach · space peek · ? guide
 ```
 
-Each row is laid out as `marks · glyph · command · latest output · age`. Age is measured from launch while running, from the last output once idle, and from exit once completed.
+Each row is laid out as `marks · glyph · command · latest output · age`. Age is measured from the start of the current stretch of output while running, from the last output once idle, and from exit once completed. A stretch is started at launch, or by the first output after more than 10 seconds without any.
 
 ### Peek and attach
 

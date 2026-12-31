@@ -243,7 +243,7 @@ fn view(id: u64, cwd: PathBuf, tagged: bool, group: Option<&str>) -> TaskView {
         lifecycle: Lifecycle::Active,
         upgrade: None,
         preview: Preview::floor(String::new()),
-        started_ago: Some(Duration::ZERO),
+        active_ago: Some(Duration::ZERO),
         quiet_ago: Some(Duration::ZERO),
         finished_ago: None,
     }
@@ -256,7 +256,7 @@ fn attached_stopped_task_clears_the_dashboard_beneath() {
     let mut app = App::new_local(30, 100);
     app.views.push(TaskView {
         lifecycle: Lifecycle::Stopped,
-        started_ago: None,
+        active_ago: None,
         quiet_ago: None,
         ..view(7, crate::testutil::here(), false, None)
     });
@@ -864,7 +864,7 @@ fn header_counts_stopped_rows_only_when_present() {
 
     app.views.push(TaskView {
         lifecycle: Lifecycle::Stopped,
-        started_ago: None,
+        active_ago: None,
         quiet_ago: None,
         ..view(2, dir, false, None)
     });
@@ -884,7 +884,7 @@ fn stopped_row_is_finished_for_every_client_gate() {
     let dir = app.invocation_dir.clone();
     let stopped = TaskView {
         lifecycle: Lifecycle::Stopped,
-        started_ago: None,
+        active_ago: None,
         quiet_ago: None,
         ..view(1, dir.clone(), false, None)
     };

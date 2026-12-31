@@ -355,21 +355,17 @@ fn attached_title(v: &TaskView) -> String {
     }
 }
 
-/// Age shown for a task: time since exit when finished, last output when idle, or
-/// launch otherwise. Use launch time when the edge timestamp is missing. `None` for a
-/// stopped task: there is no launch, output, or exit time to measure from.
+/// How long a task has been in its current state: time since the current stretch of
+/// output began when active, since the last output when idle, or since exit when
+/// finished. `None` for a stopped task, which has no run to measure, and for a missing
+/// timestamp: another state's timestamp would answer a different question.
 fn row_age(v: &TaskView) -> Option<Duration> {
-    if v.lifecycle == Lifecycle::Stopped {
-        return None;
+    match v.lifecycle {
+        Lifecycle::Active => v.active_ago,
+        Lifecycle::Idle => v.quiet_ago,
+        Lifecycle::Ok | Lifecycle::Failed => v.finished_ago,
+        Lifecycle::Stopped => None,
     }
-    let edge = if v.lifecycle.finished() {
-        v.finished_ago
-    } else if v.lifecycle == Lifecycle::Idle {
-        v.quiet_ago
-    } else {
-        None
-    };
-    edge.or(v.started_ago)
 }
 
 /// A task's lifecycle glyph, shared by the dashboard row and the `/` palette.
@@ -1387,14 +1383,14 @@ mod tests {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: Preview::floor(String::new()),
-            started_ago: Some(std::time::Duration::from_secs(5)),
+            active_ago: Some(std::time::Duration::from_secs(5)),
             quiet_ago: None,
             finished_ago: None,
         }
     }
 
-    /// `view()` with the time-column inputs set; launched 2 h ago so the
-    /// launch-age fallback ("2h") cannot collide with an edge age.
+    /// `view()` with the time-column inputs set. Its stretch began 2 h ago, so
+    /// the active age ("2h") cannot collide with another state's age.
     fn timed_view(
         lifecycle: Lifecycle,
         quiet_ago: Option<Duration>,
@@ -1404,25 +1400,50 @@ mod tests {
             lifecycle,
             quiet_ago,
             finished_ago,
-            started_ago: Some(Duration::from_hours(2)),
+            active_ago: Some(Duration::from_hours(2)),
             ..view(None)
         }
     }
 
-    /// Use exit, quiet, or launch age in the time column according to task state.
+    /// Each state reads its own timestamp. Set the other two as well: when the
+    /// state's own is missing, the age is `None`, not one of theirs.
+    #[test]
+    fn row_age_reads_only_the_timestamp_of_the_state() {
+        let active = Some(Duration::from_hours(2));
+        let quiet = Some(Duration::from_mins(4));
+        let exited = Some(Duration::from_secs(3));
+        for (lifecycle, own) in [
+            (Lifecycle::Active, active),
+            (Lifecycle::Idle, quiet),
+            (Lifecycle::Ok, exited),
+            (Lifecycle::Failed, exited),
+            (Lifecycle::Stopped, None),
+        ] {
+            let all = timed_view(lifecycle, quiet, exited);
+            assert_eq!(row_age(&all), own, "{lifecycle:?}");
+            let missing = TaskView {
+                active_ago: active.filter(|_| lifecycle != Lifecycle::Active),
+                quiet_ago: quiet.filter(|_| lifecycle != Lifecycle::Idle),
+                finished_ago: exited.filter(|_| !lifecycle.finished()),
+                ..all
+            };
+            assert_eq!(row_age(&missing), None, "{lifecycle:?} without its own");
+        }
+    }
+
+    /// Draw the state's age at the right edge, and a blank cell when it is missing.
     #[test]
     fn task_row_time_column_follows_lifecycle() {
         let quiet = Some(Duration::from_mins(4)); // renders "4m"
         let exited = Some(Duration::from_secs(3)); // renders "3s"
         let cases = [
-            (Lifecycle::Ok, None, exited, "3s"),
-            (Lifecycle::Failed, None, exited, "3s"),
-            (Lifecycle::Idle, quiet, None, "4m"),
-            (Lifecycle::Idle, None, None, "2h"), // missing quiet timestamp
-            (Lifecycle::Active, quiet, None, "2h"),
-            (Lifecycle::Active, None, None, "2h"),
-            (Lifecycle::Ok, None, None, "2h"), // missing exit timestamp
-            (Lifecycle::Failed, None, None, "2h"),
+            (Lifecycle::Ok, None, exited, " 3s"),
+            (Lifecycle::Failed, None, exited, " 3s"),
+            (Lifecycle::Idle, quiet, None, " 4m"),
+            (Lifecycle::Active, quiet, None, " 2h"),
+            (Lifecycle::Idle, None, None, "  "), // missing quiet timestamp
+            (Lifecycle::Ok, None, None, "  "),   // missing exit timestamp
+            (Lifecycle::Failed, None, None, "  "),
         ];
         for (lifecycle, quiet_ago, finished_ago, want) in cases {
             for tagged in [false, true] {
@@ -1471,8 +1492,8 @@ mod tests {
         }
     }
 
-    /// Leave the glyph and age blank for a stopped row, even with the launch-age
-    /// fallback supplied by `timed_view`: no process has run under the row.
+    /// Leave the glyph and age blank for a stopped row, even with the active age
+    /// supplied by `timed_view`: no process has run under the row.
     #[test]
     fn stopped_row_has_a_blank_glyph_and_time_cell() {
         let v = timed_view(Lifecycle::Stopped, None, None);

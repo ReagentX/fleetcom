@@ -374,10 +374,10 @@ fn tv(id: u64) -> TaskView {
         managed: false,
         group: None,
         name: None,
-        lifecycle: Lifecycle::Ok,
+        lifecycle: Lifecycle::Active,
         upgrade: None,
         preview: Preview::floor(String::new()),
-        started_ago: Some(Duration::from_millis(0)),
+        active_ago: Some(Duration::from_millis(0)),
         quiet_ago: None,
         finished_ago: None,
     }
@@ -402,13 +402,13 @@ fn mistyped_event_members_are_rejected() {
     for json in [
         r#"{"t":"tasks","tasks":[{"id":"nope"}]}"#,
         // The cwd must be a base64 string.
-        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"/x","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0}]}"#,
+        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"/x","tagged":true,"flagship":false,"managed":false,"life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0}]}"#,
         // A present group must be a string; only missing/null means unassigned.
-        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"group":5}]}"#,
+        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0,"group":5}]}"#,
         // A present name must be a string.
-        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"name":5}]}"#,
+        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0,"name":5}]}"#,
         // Reject an upgrade notice of the wrong type.
-        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0,"upgrade":true}]}"#,
+        r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":true,"flagship":false,"managed":false,"life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0,"upgrade":true}]}"#,
         r#"{"t":"tasks","tasks":["flat"]}"#,
         // Numeric member in `names`.
         r#"{"t":"sessions","names":["ok",5]}"#,
@@ -452,7 +452,7 @@ fn tasks_round_trip() {
                 working: false,
                 awaits_user: false,
             },
-            started_ago: Some(Duration::from_millis(4200)),
+            active_ago: Some(Duration::from_millis(4200)),
             quiet_ago: Some(Duration::from_millis(700)),
             finished_ago: None,
         },
@@ -461,7 +461,7 @@ fn tasks_round_trip() {
             // Exercise byte-preserving task-path serialization.
             cwd: PathBuf::from(OsString::from_vec(b"/srv/\xff\xfe".to_vec())),
             lifecycle: Lifecycle::Active,
-            started_ago: Some(Duration::from_millis(10)),
+            active_ago: Some(Duration::from_millis(10)),
             ..tv(2)
         },
     ]);
@@ -523,7 +523,7 @@ fn set_group_and_set_name_wire_forms() {
 fn tasks_frame_label_keys_are_optional() {
     let labels = |v: &[TaskView]| (v[0].group.clone(), v[0].name.clone());
     // "Lw==" is the base64 encoding of "/".
-    let unlabelled = r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":false,"flagship":false,"managed":false,"life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0}]}"#;
+    let unlabelled = r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":false,"flagship":false,"managed":false,"life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0}]}"#;
     match decode_event(KIND_CONTROL, unlabelled.as_bytes()) {
         Some(Event::Tasks(v)) => assert_eq!(labels(&v), (None, None)),
         other => panic!("expected tasks event, got {other:?}"),
@@ -534,11 +534,11 @@ fn tasks_frame_label_keys_are_optional() {
 
     for (labelled, expected) in [
         (
-            r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":false,"flagship":false,"managed":false,"group":"infra","life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0}]}"#,
+            r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":false,"flagship":false,"managed":false,"group":"infra","life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0}]}"#,
             (Some("infra".to_string()), None),
         ),
         (
-            r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":false,"flagship":false,"managed":false,"name":"build","life":"ok","preview":"","src":"floor","frozen":false,"working":false,"started_ms":0}]}"#,
+            r#"{"t":"tasks","tasks":[{"id":1,"command":"x","cwd":"Lw==","tagged":false,"flagship":false,"managed":false,"name":"build","life":"active","preview":"","src":"floor","frozen":false,"working":false,"active_ms":0}]}"#,
             (None, Some("build".to_string())),
         ),
     ] {
@@ -556,7 +556,7 @@ fn tasks_frame_upgrade_key_is_optional_text() {
     let (k, p) = encode_event(&Event::Tasks(vec![tv(1)]));
     let bare = String::from_utf8(p).unwrap();
     assert!(!bare.contains("upgrade"), "frame was {bare}");
-    let nulled = bare.replace("\"started_ms\":0", "\"started_ms\":0,\"upgrade\":null");
+    let nulled = bare.replace("\"active_ms\":0", "\"active_ms\":0,\"upgrade\":null");
     assert_eq!(
         decode_event(k, nulled.as_bytes()),
         Some(Event::Tasks(vec![tv(1)]))
@@ -577,7 +577,8 @@ fn tasks_frame_upgrade_key_is_optional_text() {
     }
 }
 
-/// Each lifecycle preserves its optional age and omits the inapplicable age.
+/// Each lifecycle preserves its optional ages and omits the inapplicable ones: the
+/// two live ages once finished, and the exit age while live.
 #[test]
 fn lifecycle_and_age_fields_round_trip() {
     for lifecycle in [
@@ -590,7 +591,11 @@ fn lifecycle_and_age_fields_round_trip() {
             let live = matches!(lifecycle, Lifecycle::Active | Lifecycle::Idle);
             let tasks = Event::Tasks(vec![TaskView {
                 lifecycle,
-                started_ago: Some(Duration::from_millis(60_000)),
+                active_ago: if live {
+                    age.map(|a| a + Duration::from_mins(1))
+                } else {
+                    None
+                },
                 quiet_ago: if live { age } else { None },
                 finished_ago: if live { None } else { age },
                 ..tv(1)
@@ -599,7 +604,12 @@ fn lifecycle_and_age_fields_round_trip() {
             let s = std::str::from_utf8(&p).unwrap();
             assert!(!s.contains("\"parked\""), "frame was {s}");
             assert_eq!(
-                s.contains("\"quiet_ms\""),
+                s.contains("\"active_ms\":72000"),
+                live && age.is_some(),
+                "frame was {s}"
+            );
+            assert_eq!(
+                s.contains("\"quiet_ms\":12000"),
                 live && age.is_some(),
                 "frame was {s}"
             );
@@ -613,26 +623,26 @@ fn lifecycle_and_age_fields_round_trip() {
     }
 }
 
-/// Round-trip a stopped task without ages: omit `started_ms` and decode it as
-/// `None`. Decode a present `started_ms` as `Some`.
+/// Round-trip a stopped task without ages: omit `active_ms` and decode it as
+/// `None`. Decode a present `active_ms` as `Some`.
 #[test]
-fn stopped_round_trips_without_a_start_age() {
+fn stopped_round_trips_without_an_age() {
     let stopped = Event::Tasks(vec![TaskView {
         lifecycle: Lifecycle::Stopped,
-        started_ago: None,
+        active_ago: None,
         ..tv(1)
     }]);
     let (k, p) = encode_event(&stopped);
     let s = std::str::from_utf8(&p).unwrap();
     assert!(s.contains("\"life\":\"stopped\""), "frame was {s}");
-    assert!(!s.contains("started_ms"), "frame was {s}");
+    assert!(!s.contains("_ms"), "frame was {s}");
     assert_eq!(decode_event(k, &p), Some(stopped));
 
-    let started = Event::Tasks(vec![tv(1)]);
-    let (k, p) = encode_event(&started);
+    let live = Event::Tasks(vec![tv(1)]);
+    let (k, p) = encode_event(&live);
     let s = std::str::from_utf8(&p).unwrap();
-    assert!(s.contains("\"started_ms\":0"), "frame was {s}");
-    assert_eq!(decode_event(k, &p), Some(started));
+    assert!(s.contains("\"active_ms\":0"), "frame was {s}");
+    assert_eq!(decode_event(k, &p), Some(live));
 }
 
 /// Classify every lifecycle in `finished` for client key handling and grouping.
@@ -655,8 +665,8 @@ fn tasks_frame_null_ages_decode_as_unknown() {
     let tasks = Event::Tasks(vec![tv(1)]);
     let (k, p) = encode_event(&tasks);
     let s = String::from_utf8(p).unwrap().replace(
-        "\"started_ms\":0",
-        "\"started_ms\":0,\"quiet_ms\":null,\"finished_ms\":null",
+        "\"active_ms\":0",
+        "\"active_ms\":0,\"quiet_ms\":null,\"finished_ms\":null",
     );
     assert_eq!(decode_event(k, s.as_bytes()), Some(tasks));
 }

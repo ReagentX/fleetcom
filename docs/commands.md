@@ -188,7 +188,7 @@ To the left of the strip are nonzero tallies in [status glyph](#status-glyphs) o
 
 The grouping modes are:
 
-- **By state:** In use / Running / Idle / Completed. After 10 s without output, a running task is grouped under Idle. Completed tasks are grouped in one section, with exit status marked `✓`/`✗`. Stopped tasks are also placed in Completed, with a blank glyph and a blank age cell: no process has run under the row, so there is no launch, output, or exit time to measure from.
+- **By state:** In use / Running / Idle / Completed. After 10 s without output, a running task is grouped under Idle. Completed tasks are grouped in one section, with exit status marked `✓`/`✗`. Stopped tasks are also placed in Completed, with a blank glyph and a blank age cell: no process has run under the row, so there is no output or exit to measure from.
 - **By dir:** one section per working directory: the invocation directory first, then the remaining labels sorted without regard to case.
 - **By custom group:** one section per group name, sorted without regard to case, with Unassigned last. Fresh spawns remain unassigned unless they inherit a group, and the Unassigned section exists only while it has a member.
 

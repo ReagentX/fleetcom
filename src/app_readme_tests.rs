@@ -149,7 +149,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
                 "Scope small fixes for dashboard and CLI",
                 "claude:action-row",
             ),
-            started_ago: Some(mins(2)),
+            active_ago: Some(mins(2)),
             quiet_ago: Some(secs(3)),
             finished_ago: None,
         },
@@ -168,7 +168,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
                 "Fable 5.1 (high) · Inferring… · thinking with high effort",
                 "claude:spinner",
             ),
-            started_ago: Some(mins(5)),
+            active_ago: Some(mins(5)),
             quiet_ago: Some(secs(8)),
             finished_ago: None,
         },
@@ -184,7 +184,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: working("Grok 4.7 (xhigh) · Responding…", "grok:spinner"),
-            started_ago: Some(mins(12)),
+            active_ago: Some(mins(12)),
             quiet_ago: Some(secs(4)),
             finished_ago: None,
         },
@@ -200,7 +200,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: anchor(CODEX_LANGUAGE, "codex:working"),
-            started_ago: Some(mins(18)),
+            active_ago: Some(mins(18)),
             quiet_ago: Some(secs(2)),
             finished_ago: None,
         },
@@ -216,7 +216,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: anchor(CODEX_REVIEW, "codex:working"),
-            started_ago: Some(mins(24)),
+            active_ago: Some(mins(24)),
             quiet_ago: Some(secs(6)),
             finished_ago: None,
         },
@@ -232,7 +232,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Ok,
             upgrade: None,
             preview: frozen(FLEETCOM_TESTS),
-            started_ago: Some(mins(2)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(secs(12)),
         },
@@ -248,7 +248,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Failed,
             upgrade: None,
             preview: frozen(FLEETCOM_CLIPPY),
-            started_ago: Some(mins(5)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(mins(3)),
         },
@@ -265,7 +265,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: Some("upgrade available".to_string()),
             preview: title("2 awaiting input · claude agents"),
-            started_ago: Some(mins(63)),
+            active_ago: Some(mins(63)),
             quiet_ago: Some(secs(9)),
             finished_ago: None,
         },
@@ -281,7 +281,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: title("Desktop ¦ Utility"),
-            started_ago: Some(mins(126)),
+            active_ago: Some(mins(126)),
             quiet_ago: Some(secs(4)),
             finished_ago: None,
         },
@@ -297,7 +297,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Idle,
             upgrade: None,
             preview: floor(">>>"),
-            started_ago: Some(mins(48)),
+            active_ago: Some(mins(48)),
             quiet_ago: Some(mins(41)),
             finished_ago: None,
         },
@@ -313,7 +313,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Ok,
             upgrade: None,
             preview: frozen("Already up-to-date."),
-            started_ago: Some(mins(14)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(mins(13)),
         },
@@ -329,7 +329,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: title("Turret Game Codebase Organization and Ex… - grok"),
-            started_ago: Some(mins(8)),
+            active_ago: Some(mins(8)),
             quiet_ago: Some(secs(5)),
             finished_ago: None,
         },
@@ -348,7 +348,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             // omp has no anchor tier: the primary-screen title tier renders
             // the conversation label omp announces, with no model prefix.
             preview: title("Tuning missile damage falloff"),
-            started_ago: Some(mins(33)),
+            active_ago: Some(mins(33)),
             quiet_ago: Some(secs(7)),
             finished_ago: None,
         },
@@ -366,7 +366,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             // At its prompt: the primary-screen title tier renders the
             // conversation label omp announces as `π > <label>`.
             preview: title("EMP arc balance pass"),
-            started_ago: Some(mins(35)),
+            active_ago: Some(mins(35)),
             quiet_ago: Some(secs(3)),
             finished_ago: None,
         },
@@ -382,7 +382,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Ok,
             upgrade: None,
             preview: frozen(CRABAPPLE_TESTS),
-            started_ago: Some(mins(18)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(mins(17)),
         },
@@ -398,7 +398,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Ok,
             upgrade: None,
             preview: frozen(CRABSTEP_TESTS),
-            started_ago: Some(mins(22)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(mins(21)),
         },
@@ -417,7 +417,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
                 "Opus 5.5 (high) · Review GitHub issue 780",
                 "claude:action-row",
             ),
-            started_ago: Some(mins(6)),
+            active_ago: Some(mins(6)),
             quiet_ago: Some(secs(2)),
             finished_ago: None,
         },
@@ -433,7 +433,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Ok,
             upgrade: None,
             preview: frozen(IMESSAGE_TESTS),
-            started_ago: Some(mins(20)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(mins(19)),
         },
@@ -449,7 +449,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Ok,
             upgrade: None,
             preview: frozen(LOGRIA_TESTS),
-            started_ago: Some(mins(32)),
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(mins(31)),
         },
@@ -465,7 +465,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Active,
             upgrade: None,
             preview: floor(LOGRIA_WATCH),
-            started_ago: Some(secs(45)),
+            active_ago: Some(secs(45)),
             quiet_ago: Some(secs(2)),
             finished_ago: None,
         },
@@ -481,7 +481,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
             lifecycle: Lifecycle::Idle,
             upgrade: None,
             preview: floor(LOGRIA_DOC),
-            started_ago: Some(mins(28)),
+            active_ago: Some(mins(28)),
             quiet_ago: Some(mins(26)),
             finished_ago: None,
         },
@@ -492,7 +492,7 @@ fn live_fleet(dirs: &Dirs) -> Vec<TaskView> {
 struct Quiet {
     id: u64,
     lifecycle: Lifecycle,
-    started_ago: Duration,
+    active_ago: Option<Duration>,
     quiet_ago: Option<Duration>,
     finished_ago: Option<Duration>,
     /// Optional replacement anchor preview as `(text, matcher ID)`.
@@ -501,40 +501,42 @@ struct Quiet {
 
 impl Quiet {
     /// Idle task timed from its last output.
-    const fn idle(id: u64, started: Duration, quiet: Duration) -> Self {
+    const fn idle(id: u64, stretch: Duration, quiet: Duration) -> Self {
         Self {
             id,
             lifecycle: Lifecycle::Idle,
-            started_ago: started,
+            active_ago: Some(stretch),
             quiet_ago: Some(quiet),
             finished_ago: None,
             preview: None,
         }
     }
 
-    /// Active task timed from launch.
-    const fn active(id: u64, started: Duration, quiet: Duration) -> Self {
+    /// Active task timed from the start of its stretch of output.
+    const fn active(id: u64, stretch: Duration, quiet: Duration) -> Self {
         Self {
             lifecycle: Lifecycle::Active,
-            ..Self::idle(id, started, quiet)
+            ..Self::idle(id, stretch, quiet)
         }
     }
 
     /// Successful task timed from exit.
-    const fn done(id: u64, started: Duration, finished: Duration) -> Self {
+    const fn done(id: u64, finished: Duration) -> Self {
         Self {
+            id,
             lifecycle: Lifecycle::Ok,
+            active_ago: None,
             quiet_ago: None,
             finished_ago: Some(finished),
-            ..Self::idle(id, started, finished)
+            preview: None,
         }
     }
 
     /// Failed task timed from exit.
-    const fn failed(id: u64, started: Duration, finished: Duration) -> Self {
+    const fn failed(id: u64, finished: Duration) -> Self {
         Self {
             lifecycle: Lifecycle::Failed,
-            ..Self::done(id, started, finished)
+            ..Self::done(id, finished)
         }
     }
 
@@ -552,21 +554,21 @@ const QUIET: [Quiet; 21] = [
     Quiet::idle(3, mins(21), mins(1)),
     Quiet::idle(4, mins(21), mins(1)),
     Quiet::idle(5, mins(21), mins(1)),
-    Quiet::done(6, mins(21), mins(20)),
+    Quiet::done(6, mins(20)),
     Quiet::idle(7, mins(21), mins(1)),
     // Keep Zellij active so the Running section remains non-empty.
     Quiet::active(8, mins(20), secs(4)),
     Quiet::idle(9, mins(22), mins(20)),
-    Quiet::done(10, mins(16), mins(15)),
+    Quiet::done(10, mins(15)),
     Quiet::idle(11, mins(21), mins(1)),
     Quiet::idle(12, mins(21), mins(1)),
     Quiet::idle(13, mins(21), mins(1)),
-    Quiet::done(14, mins(20), mins(19)),
-    Quiet::done(15, mins(21), mins(20)),
+    Quiet::done(14, mins(19)),
+    Quiet::done(15, mins(20)),
     Quiet::idle(16, mins(21), mins(1)),
-    Quiet::done(17, mins(21), mins(20)),
-    Quiet::done(18, mins(21), mins(20)),
-    Quiet::failed(19, mins(24), mins(21)),
+    Quiet::done(17, mins(20)),
+    Quiet::done(18, mins(20)),
+    Quiet::failed(19, mins(21)),
     Quiet::idle(20, mins(4), mins(2)),
     Quiet::idle(21, mins(30), mins(28)),
 ];
@@ -584,7 +586,7 @@ fn quiet_fleet(dirs: &Dirs) -> Vec<TaskView> {
             panic!("no peek-frame override for task {}", v.id);
         };
         v.lifecycle = q.lifecycle;
-        v.started_ago = Some(q.started_ago);
+        v.active_ago = q.active_ago;
         v.quiet_ago = q.quiet_ago;
         v.finished_ago = q.finished_ago;
         if let Some((text, rule)) = q.preview {
