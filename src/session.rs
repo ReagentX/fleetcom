@@ -111,10 +111,9 @@ fn sanitize(name: &str) -> String {
     out
 }
 
-/// Resolve `<config root>/sessions`. Prefer the caller-supplied `root`: the
-/// supervisor passes the connecting client's [`FLEETCOM_CONFIG_DIR`]. Otherwise,
-/// use that variable from this process's environment unless it is empty, falling
-/// back to `dirs::config_dir()/fleetcom`.
+/// Resolve `<config root>/sessions`. Prefer the connecting client's `root`.
+/// Otherwise, check [`FLEETCOM_CONFIG_DIR`] in this process's environment.
+/// For an unset or empty value, use `dirs::config_dir()/fleetcom`.
 pub fn sessions_dir(root: Option<PathBuf>) -> Option<PathBuf> {
     resolve_sessions_dir(
         root,
@@ -123,8 +122,8 @@ pub fn sessions_dir(root: Option<PathBuf>) -> Option<PathBuf> {
     )
 }
 
-/// Session-directory resolver: `root`, else nonempty `env_dir`, else
-/// `<platform>/fleetcom`, each joined with `sessions`.
+/// Choose `root`, then nonempty `env_dir`, then `<platform>/fleetcom`.
+/// Append `sessions` to the first available path.
 fn resolve_sessions_dir(
     root: Option<PathBuf>,
     env_dir: Option<String>,
@@ -1315,8 +1314,8 @@ mod tests {
         assert_eq!(mode(&file), 0o600);
     }
 
-    /// Drive the resolver directly: through `sessions_dir`, the result would
-    /// depend on the environment of the test process.
+    /// Pass each directory explicitly to test precedence independently of
+    /// our environment.
     #[test]
     fn sessions_dir_resolution_order() {
         let resolve = |root: Option<&str>, env_dir: Option<&str>, platform: Option<&str>| {
@@ -1343,7 +1342,7 @@ mod tests {
             );
             assert_eq!(resolve(None, unset, None), None, "{unset:?}");
         }
-        // Only the empty string counts as unset.
+        // Preserve relative paths and whitespace.
         assert_eq!(
             resolve(None, Some("rel"), Some("/platform")),
             dir("rel/sessions")

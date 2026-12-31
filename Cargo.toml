@@ -15,12 +15,12 @@ version = "0.0.0"
 # Disable the unused serde integration.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 base64 = "=0.22.1"
-# The default Unix event source loses a resize that arrives together with input: the size
-# stays stale until the next resize. `use-dev-tty` selects a source that keeps it. Without
-# the feature the bug returns, and nothing but `tests/client_resize.rs` shows it. Drop the
-# feature once a release fixes the lost resize (crossterm pull requests #1154, #1181).
-# While the feature is on, `event::poll` with a zero timeout always returns false
-# (crossterm issue #839).
+# With the default Unix event source, we can miss a resize when we read input
+# first in the same poll. Use `use-dev-tty` to pick up the pending resize on
+# a subsequent poll. Before dropping the feature, run `tests/client_resize.rs`
+# against a release with the fix (crossterm PRs #1154 and #1181).
+# With `use-dev-tty`, pass a nonzero timeout to `event::poll`. At zero we can
+# only see events already queued in the reader (crossterm issue #839).
 crossterm = { version = "=0.29.0", features = ["use-dev-tty"] }
 dirs = "=7.0.0"
 jzon = "=0.12.5"

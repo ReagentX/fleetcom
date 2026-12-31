@@ -1004,10 +1004,9 @@ impl Supervisor {
         self.launch.clone()
     }
 
-    /// Path-valued env override from the installed launch context; `None`
-    /// when no context is installed, or the key is absent or empty. An empty
-    /// `FLEETCOM_RUNTIME_DIR` is refused in the client before it connects, so only
-    /// other keys arrive empty.
+    /// Read a path from the launch context. Return `None` without a context
+    /// or for an unset or empty variable. We reject an empty `FLEETCOM_RUNTIME_DIR`
+    /// before connecting, so we only expect empty values for other keys.
     fn launch_env_path(&self, key: &str) -> Option<PathBuf> {
         let ctx = self.launch.as_ref()?;
         env_get(&ctx.env, key).and_then(path::from_env_value)
@@ -1468,14 +1467,14 @@ impl Supervisor {
         cfg
     }
 
-    /// Session-recipe root for this connection: a nonempty `FLEETCOM_CONFIG_DIR` from
-    /// the installed launch context's env, else this process's [`session::sessions_dir`].
-    /// Prefer the launch context because the daemon's own env is frozen from whichever
-    /// client first autostarted it, so save, load, and list must all read the
-    /// *connecting* client's override. A client whose `HOME` alone differs still falls
-    /// to the daemon's `dirs::config_dir()`: resolving `dirs` against a foreign env
-    /// would mean reimplementing it, and `FLEETCOM_CONFIG_DIR` is the supported
-    /// override.
+    /// Use the connecting client's nonempty `FLEETCOM_CONFIG_DIR` for save,
+    /// load, and list. Otherwise, use [`session::sessions_dir`] with the
+    /// daemon's environment.
+    ///
+    /// We inherit the environment of whoever started the daemon. To use a
+    /// different session directory on reconnect, set `FLEETCOM_CONFIG_DIR`.
+    /// We can't use the connecting client's `HOME` alone without reimplementing
+    /// `dirs::config_dir()` for another environment.
     fn sessions_root(&self) -> Option<PathBuf> {
         session::sessions_dir(self.launch_env_path(session::FLEETCOM_CONFIG_DIR))
     }

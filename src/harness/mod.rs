@@ -119,12 +119,12 @@ pub trait Harness: Sync {
     }
 }
 
-/// Resolve a tool-specific override before the launch environment's home.
-/// Without either, the consumer applies [`home_root`]'s platform fallback.
+/// Check the tool's override, then `dot_dir` under the launch-time `HOME`.
+/// Return `None` without either so callers can use [`home_root`] for the
+/// platform default.
 ///
-/// An empty value counts as unset, as in claude 2.1.358 and codex 0.180.0. Files
-/// joined to an empty home would be looked up in the current directory, not in the
-/// home in use by the agent.
+/// Treat empty values as unset, as in Claude 2.1.358 and Codex 0.180.0.
+/// Otherwise, we'd look for files relative to the current directory.
 fn env_home(
     env: &dyn Fn(&str) -> Option<PathBuf>,
     override_var: &str,
@@ -474,9 +474,8 @@ mod tests {
         assert!(!is_uuid(""));
     }
 
-    /// Override first, then the dot directory under `HOME`, then `None` for
-    /// [`home_root`]'s platform fallback. An empty value at either step falls
-    /// through to the next one.
+    /// Skip empty values at both steps. Without an override or `HOME`,
+    /// expect `None` so we can fall back to [`home_root`].
     #[test]
     fn resolve_home_treats_empty_variables_as_unset() {
         let cases: [(&dyn Harness, &str, &str); 2] = [

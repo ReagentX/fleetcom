@@ -19,10 +19,9 @@ pub fn rel_time(d: Duration) -> String {
     }
 }
 
-/// Format a byte count in binary units for compact status notices.
-///
-/// An exact multiple of the unit prints whole. Any other size prints one decimal, rounded
-/// up: a size over a limit must not read as the limit.
+/// Format a byte count in B, KiB, or MiB. Print exact multiples as integers.
+/// Otherwise, round up to one decimal place. For example, display `8.1 MiB`
+/// for a paste one byte over the 8 MiB limit.
 pub fn bytes(n: usize) -> String {
     const KIB: usize = 1024;
     const MIB: usize = 1024 * KIB;
@@ -30,8 +29,8 @@ pub fn bytes(n: usize) -> String {
         return format!("{n} B");
     }
     let tenths = |unit: usize| n / unit * 10 + (n % unit * 10).div_ceil(unit);
-    // Choose the unit by the rounded value: the last 102 bytes below 1 MiB round to
-    // 1024.0 KiB.
+    // Switch to MiB after rounding to avoid displaying `1024.0 KiB` for
+    // sizes up to 102 bytes short of 1 MiB.
     let (unit, name) = if tenths(KIB) < 1024 * 10 {
         (KIB, "KiB")
     } else {
@@ -44,12 +43,12 @@ pub fn bytes(n: usize) -> String {
     }
 }
 
-/// Truncate to at most `max` display columns, appending `…` when cut.
+/// Replace control characters with spaces and truncate to `max` display
+/// columns. Append `…` when truncating. Return an empty string for `max == 0`.
 ///
-/// Control characters become spaces. Columns are the `str` width of the whole
-/// result, as in [`pad`] and the rows built from it. The result may under-fill but
-/// never overflow. Truncation operates on scalar values, so it can split a
-/// multi-character grapheme.
+/// As in [`pad`], measure the whole string. We can leave columns unused
+/// but never exceed `max`. We cut at Unicode scalar boundaries, so we
+/// may split a grapheme.
 pub fn truncate(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
@@ -61,33 +60,35 @@ pub fn truncate(s: &str, max: usize) -> String {
     if clean.width() <= max {
         return clean;
     }
-    // Reserve one column for the ellipsis. `…` joins no sequence, so it adds exactly
-    // one column to any prefix.
+    // Reserve exactly one column for `…` regardless of the preceding text.
     let kept = fitting_prefix(&clean, max - 1).len();
     clean.truncate(kept);
     clean.push('…');
     clean
 }
 
-/// Characters to search past a cut for a longer prefix that fits: the length of the
-/// longest emoji sequence in Unicode's list, a kiss with two skin tones.
+/// Look ahead by up to ten scalars, the length of the longest listed
+/// Unicode emoji sequence (a kiss with two skin tones).
 const LOOKAHEAD: usize = 10;
 
-/// Return the longest prefix of `s` at most `budget` columns wide.
+/// Find the longest prefix of `s` within `budget` columns, subject to the
+/// lookahead limit.
 ///
-/// Measure each candidate whole. A sequence is not as wide as the sum of its
-/// characters: U+FE0F widens ⚠ from one column to two, and U+FE0E narrows ⌚ from two
-/// to one. A running total is wrong in both directions, and a prefix over budget does
-/// not rule out a longer one that fits.
+/// Measure each prefix as a string. If we sum individual character widths,
+/// we undercount ⚠ with U+FE0F (one column instead of two) and overcount
+/// ⌚ with U+FE0E (two columns instead of one). We can get a narrower
+/// prefix by including another character.
 ///
-/// Limit the number of measurements, because agents control the text and one sequence
-/// can run for thousands of zero-width characters. Within a sequence longer than
-/// `LOOKAHEAD`, the result can be shorter than the longest fit, never wider.
+/// In agent output, we can encounter thousands of zero-width characters in
+/// one sequence. Limit the search to `LOOKAHEAD` scalars past the cut to
+/// bound the number of measurements. We may miss a longer fit in a sequence
+/// beyond that limit, but we never exceed `budget`.
 fn fitting_prefix(s: &str, budget: usize) -> &str {
     let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
     let fits = |k: usize| s[..ends[k]].width() <= budget;
-    // Bisect to an edge: `fit` characters fit and one more does not. The empty prefix
-    // fits, and `fit` moves only to a prefix measured within budget.
+    // Start with the empty prefix. Bisect until we reach the end or exceed
+    // the budget by including one more scalar. Only advance `fit` after
+    // measuring a prefix within budget.
     let (mut fit, mut over) = (0, ends.len());
     while over - fit > 1 {
         let mid = fit.midpoint(over);
@@ -97,8 +98,8 @@ fn fitting_prefix(s: &str, budget: usize) -> &str {
             over = mid;
         }
     }
-    // A sequence can cross the budget and come back: 👨, U+200D, ⚕, U+FE0F measure 2, 2,
-    // 3, then 2 columns as they are appended. Take the last fit within reach.
+    // As we append 👨, U+200D, ⚕, and U+FE0F, we measure 2, 2, 3, then 2
+    // columns. Search backward from the lookahead limit for the longest fit.
     let far = ends.len().min(fit + 1 + LOOKAHEAD);
     let end = (fit + 1..far).rev().find(|&k| fits(k)).unwrap_or(fit);
     &s[..ends[end]]
@@ -174,7 +175,7 @@ mod tests {
         assert_eq!(bytes(3 * MIB / 2), "1.5 MiB");
         assert_eq!(bytes(2 * KIB - 1), "2.0 KiB");
         assert_eq!(bytes(8 * MIB - 1), "8.0 MiB");
-        // The largest input must not overflow the arithmetic.
+        // Check for arithmetic overflow at `usize::MAX`.
         assert!(bytes(usize::MAX).ends_with(".0 MiB"));
     }
 
@@ -190,10 +191,10 @@ mod tests {
         }
     }
 
-    /// Rounding up must not print 1024 of a unit that has a larger one.
+    /// Switch to MiB when we'd otherwise round up to `1024.0 KiB`.
     #[test]
     fn bytes_rolls_over_to_the_next_unit() {
-        // 1023.9 KiB is 1,048,473.6 bytes.
+        // 1023.9 KiB = 1,048,473.6 bytes.
         assert_eq!(bytes(1_048_473), "1023.9 KiB");
         assert_eq!(bytes(1_048_474), "1.0 MiB");
         assert_eq!(bytes(MIB - 1), "1.0 MiB");
@@ -257,9 +258,9 @@ mod tests {
         assert_eq!(pad("e\u{0301}", 3), "e\u{0301}  ");
     }
 
-    /// Sequences whose `str` width differs from the sum of their `char` widths, or
-    /// whose prefixes grow and then shrink. Add a combining mark, a flag, and a tag
-    /// sequence for ordinary zero-width and multi-character input.
+    /// Check for differences between `str` width and summed `char` widths,
+    /// and for narrower prefixes after appending a character. Include a
+    /// combining mark, a flag, and a tag sequence.
     const SEQUENCES: &[&str] = &[
         "\u{26A0}\u{FE0F}",  // warning sign, emoji form: 2, sum 1
         "1\u{FE0F}\u{20E3}", // keycap: 2, sum 1
@@ -276,7 +277,7 @@ mod tests {
         "e\u{0301}",
     ];
 
-    /// The longest prefix of `s` within `budget` columns, found by measuring all of them.
+    /// Try prefixes from longest to shortest. Return the first within `budget` columns.
     fn longest_fit(s: &str, budget: usize) -> &str {
         s.char_indices()
             .map(|(i, _)| &s[..i])
@@ -285,7 +286,7 @@ mod tests {
             .unwrap()
     }
 
-    /// Every sequence repeated, then every ordered pair mixed with ASCII and CJK.
+    /// Repeat each sequence six times, then mix every ordered pair with ASCII and CJK.
     fn awkward_texts() -> Vec<String> {
         let repeated = SEQUENCES.iter().map(|a| a.repeat(6));
         let mixed = SEQUENCES.iter().flat_map(|a| {
@@ -329,19 +330,19 @@ mod tests {
 
     #[test]
     fn truncate_measures_sequences_whole() {
-        // Four signs take 8 of the 9 columns left for text, and the bare fifth sign
-        // takes the last. The char widths of all ten sum to 10.
+        // In nine columns we can fit four emoji signs and a fifth without U+FE0F.
+        // By summing `char` widths, we'd count just ten columns for all ten emoji.
         let signs = "\u{26A0}\u{FE0F}".repeat(10);
         let t = truncate(&signs, 10);
         assert_eq!(t, format!("{}\u{26A0}…", "\u{26A0}\u{FE0F}".repeat(4)));
         assert_eq!(t.width(), 10);
-        // A family is 2 columns, not the 6 its members sum to.
+        // Count two columns per family. We'd count six by summing `char` widths.
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
         assert_eq!(
             truncate(&family.repeat(3), 5),
             format!("{}…", family.repeat(2))
         );
-        // The watch alone is over the 1-column budget; its text form is not.
+        // In one column we can fit ⌚ only after appending U+FE0E.
         assert_eq!(
             truncate("\u{231A}\u{FE0E}ab", 2),
             "\u{231A}\u{FE0E}…",
@@ -349,8 +350,8 @@ mod tests {
         );
     }
 
-    /// Agents control the length of a zero-width run. Remeasuring a prefix per scalar
-    /// takes minutes on these inputs.
+    /// Allow arbitrarily long runs of zero-width characters in agent output.
+    /// We'd spend minutes on these inputs if we remeasured after each scalar.
     #[test]
     fn truncate_handles_long_zero_width_runs() {
         const RUN: usize = 50_000;
@@ -359,7 +360,7 @@ mod tests {
             format!("\u{231A}{}bc", "\u{034F}".repeat(RUN)),
             // One emoji sequence, 2 columns wide, with a 3-column prefix at every sign.
             format!("\u{1F3F4}{}bc", "\u{200D}\u{2620}\u{FE0F}".repeat(RUN)),
-            // The last consonant joins across the whole run and takes a column back.
+            // Join the consonants across the entire run to reduce the width by one column.
             format!("\u{2D31}\u{2D7F}{}\u{2D31}bc", "\u{034F}".repeat(RUN)),
         ];
         for text in texts {

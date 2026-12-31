@@ -1705,9 +1705,9 @@ fn load_skips_over_length_commands() {
     );
 }
 
-/// An empty `FLEETCOM_CONFIG_DIR` in the launch context counts as unset. An empty
-/// `FLEETCOM_RUNTIME_DIR` is refused in the client, so none arrives here. Check only
-/// the resolved value: past it, the fallback is the user's real session directory.
+/// Treat an empty `FLEETCOM_CONFIG_DIR` as unset. Stop at `launch_env_path`
+/// to avoid using the user's session directory. We check for an empty
+/// `FLEETCOM_RUNTIME_DIR` separately before connecting.
 #[test]
 fn an_empty_config_dir_in_the_launch_context_counts_as_unset() {
     let resolve = |value: &str| {
@@ -2138,8 +2138,9 @@ fn upgrade_marks_only_live_managed_runs_whose_binary_changed() {
     want.insert(live, Some(UPGRADE_AVAILABLE.into()));
     assert_eq!(upgrades(&mut s), want, "only the live managed run is stale");
 
-    // Clear the execute bit instead of deleting the file: macOS can kill a freshly started
-    // run whose file is gone. `upgrade_rechecks_the_binary_before_terminating` has details.
+    // Clear the execute bits to exclude the binary from lookup. On macOS,
+    // we risk losing the new process to SIGKILL if we unlink the binary.
+    // See `upgrade_rechecks_the_binary_before_terminating`.
     std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
         upgrades(&mut s),

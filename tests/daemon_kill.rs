@@ -1,9 +1,9 @@
-//! Test daemon shutdown while a client remains attached. Whether the test sends
-//! SIGTERM directly or runs `fleetcom --kill`, the daemon must kill each task's
-//! process group, remove its socket, and exit.
+//! With a client attached, send SIGTERM directly or run `fleetcom --kill`.
+//! In both cases, check for termination of each task's process group,
+//! removal of the socket, and daemon exit.
 //!
-//! Test also that an empty `FLEETCOM_RUNTIME_DIR` never selects a daemon to start
-//! or kill.
+//! With an empty `FLEETCOM_RUNTIME_DIR`, verify that we refuse to start
+//! or kill a daemon.
 
 mod common;
 
@@ -100,12 +100,12 @@ fn sigterm_kills_daemon_and_its_tasks() {
     assert!(!sock.exists(), "socket file left behind");
 }
 
-/// Run the binary with an empty `FLEETCOM_RUNTIME_DIR` and return its exit status
-/// and stderr. No terminal is attached.
+/// Run without a terminal and with an empty `FLEETCOM_RUNTIME_DIR`.
+/// Return the exit status and stderr.
 ///
-/// Clear the environment and point every fallback at `root`: if the refusal is
-/// broken, the run must land there, never on the user's live daemon. A daemon
-/// started by such a run never exits, so bound the wait and kill it.
+/// Clear the environment and point every fallback at `root` so we can't
+/// reach the user's daemon even if we accept the empty value. Kill the
+/// child on timeout in case we started a persistent daemon.
 fn run_with_empty_runtime_dir(root: &Path, args: &[&str]) -> (ExitStatus, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fleetcom"));
     cmd.args(args)
@@ -131,9 +131,8 @@ fn run_with_empty_runtime_dir(root: &Path, args: &[&str]) -> (ExitStatus, String
     (child.0.wait().unwrap(), stderr)
 }
 
-/// Refuse in every mode that would use a daemon or run a task, and create nothing.
-/// The client modes are refused before the check for a terminal, so they need none
-/// here.
+/// Reject an empty override before creating any files or checking for
+/// a terminal, including with `--foreground`.
 #[test]
 fn an_empty_runtime_dir_is_refused_before_anything_is_created() {
     for args in [&["--kill"][..], &["--daemon"], &["--foreground"], &[]] {
@@ -149,7 +148,7 @@ fn an_empty_runtime_dir_is_refused_before_anything_is_created() {
     }
 }
 
-/// Modes that use no runtime directory ignore the variable.
+/// Ignore the override in modes without a runtime directory.
 #[test]
 fn an_empty_runtime_dir_does_not_affect_the_other_modes() {
     let root = scratch("empty_runtime_other");
@@ -157,7 +156,7 @@ fn an_empty_runtime_dir_does_not_affect_the_other_modes() {
         let (status, stderr) = run_with_empty_runtime_dir(&root, args);
         assert!(status.success(), "{args:?}: {stderr}");
     }
-    // The capture modes refuse these inputs with status 1 and no output.
+    // Expect a silent rejection (status 1) for these invalid capture inputs.
     for args in [&["--codex-notify-v1", "{}"], &["--agy-state-v1", "1"]] {
         let (_, stderr) = run_with_empty_runtime_dir(&root, args);
         assert_eq!(stderr, "", "{args:?}");

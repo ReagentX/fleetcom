@@ -1765,7 +1765,7 @@ impl App {
             Mode::Attached => {
                 // Avoid closing the client connection with an oversized frame.
                 if s.len() > MAX_PASTE {
-                    // The attached bar draws notices, never `status`.
+                    // Use a notice here. We don't display `status` while attached.
                     self.set_notice(
                         format!(
                             "paste dropped: {} exceeds the {} limit",

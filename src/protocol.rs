@@ -43,10 +43,9 @@ pub fn env_get<'a>(env: &'a [(OsString, OsString)], key: &str) -> Option<&'a OsS
         .map(|(_, v)| v.as_os_str())
 }
 
-/// Share this environment key across runtime-directory lookups. Read it from the
-/// process environment for sockets and locks in `resolve_runtime_dir`, where an
-/// empty value is refused; read it from the launch context for captures, then fall
-/// back to `runtime_root`. Keep the fallback directories separate.
+/// For sockets and locks, read the process environment and reject an empty
+/// value in `resolve_runtime_dir`. For captures, read the launch context
+/// and fall back to `runtime_root`. Keep the two fallback paths separate.
 pub const FLEETCOM_RUNTIME_DIR: &str = "FLEETCOM_RUNTIME_DIR";
 
 /// A client→core request. Every mutation of the task set is one of these; the

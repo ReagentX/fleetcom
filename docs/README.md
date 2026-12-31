@@ -44,17 +44,17 @@ The runtime directory contains three files:
 
 The daemon writes its PID to the lock file so that `--kill` can signal it without waiting for the socket. See [Security](#security) for the required permissions and ownership checks.
 
-`fleetcom` uses the first rule that applies:
+To find the socket, lock, and log files, use the first matching row.
 
 | Order | Condition | Path |
 | -- | -- | -- |
-| 1 | `FLEETCOM_RUNTIME_DIR` is set | `$FLEETCOM_RUNTIME_DIR` (verbatim); an empty value is refused |
-| 2 | `$XDG_RUNTIME_DIR` is set and non-empty | `$XDG_RUNTIME_DIR/fleetcom` |
-| 3 | otherwise | `$TMPDIR/fleetcom-$uid`, or `/tmp/fleetcom-$uid` if `$TMPDIR` is empty |
+| 1 | `FLEETCOM_RUNTIME_DIR` set | `$FLEETCOM_RUNTIME_DIR` verbatim, or an error for an empty value |
+| 2 | Nonempty `XDG_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/fleetcom` |
+| 3 | Otherwise | `${TMPDIR:-/tmp}/fleetcom-$uid` |
 
-Set `FLEETCOM_RUNTIME_DIR` to keep a daemon apart from the default one. If the value is empty, `fleetcom` exits with an error, including with `--foreground`, `--daemon`, and `--kill`. No fallback is used, because `--kill` would then end every task in the default daemon.
+Set `FLEETCOM_RUNTIME_DIR` to run a separate daemon. Unset it to use the default daemon. We reject an empty value in the default mode and with `--foreground`, `--daemon`, and `--kill`. Otherwise, you could accidentally stop every task in the default daemon by running `--kill` with an empty override.
 
-`$XDG_RUNTIME_DIR` is honored on every supported platform. On macOS, `$TMPDIR` is already per-user. With the `$uid` suffix, users are also separated when the fallback path is beneath a shared `/tmp`.
+You can set `XDG_RUNTIME_DIR` on any supported platform. On macOS, you normally have your own `$TMPDIR`. We append your UID to keep your files separate even under a shared `/tmp`.
 
 ### Config directory (sessions)
 
@@ -62,7 +62,7 @@ Saved sessions are stored in a `sessions/` subdirectory, as one `.json` file per
 
 | Order | Condition | Path |
 | -- | -- | -- |
-| 1 | `FLEETCOM_CONFIG_DIR` is set and non-empty | `$FLEETCOM_CONFIG_DIR/sessions` |
+| 1 | Nonempty `FLEETCOM_CONFIG_DIR` | `$FLEETCOM_CONFIG_DIR/sessions` |
 | 2 | Linux | `${XDG_CONFIG_HOME:-~/.config}/fleetcom/sessions` |
 | 2 | macOS | `~/Library/Application Support/fleetcom/sessions` |
 

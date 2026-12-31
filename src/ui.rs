@@ -478,8 +478,8 @@ struct Overlay<'a> {
     label: &'a str,
     /// Body lines; blank for missing rows.
     body: &'a [String],
-    /// Footer written over the bottom border, truncated to keep a dash on each side.
-    /// Omitted from a box with no column between the dashes.
+    /// Leave a dash between the footer and each bottom corner. Truncate the
+    /// footer as needed. With no space between the dashes, omit the footer.
     footer: &'a str,
 }
 
@@ -512,7 +512,7 @@ fn render_overlay(out: &mut impl Write, app: &App, o: &Overlay) -> io::Result<()
         out,
         MoveTo((x0 + 2) as u16, by),
         SetAttribute(Attribute::Dim),
-        // The footer starts after one dash; leave the matching dash before the corner.
+        // Skip one dash on the left and reserve one before the right corner.
         Print(truncate(o.footer, inner_w.saturating_sub(2))),
         SetAttribute(Attribute::Reset)
     )
@@ -1533,7 +1533,7 @@ mod tests {
         }
     }
 
-    /// Split a frame into the text painted after each cursor move, without styling.
+    /// Collect the text after each cursor move, discarding styling and empty lines.
     fn painted_lines(frame: &[u8]) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         for seq in std::str::from_utf8(frame).unwrap().split("\x1b[").skip(1) {
@@ -1550,8 +1550,8 @@ mod tests {
         lines
     }
 
-    /// Paint a cut title and a cut preview with an emoji-form sign in the selected, plain,
-    /// and marker rows. Keep every painted line at the terminal width and every age whole.
+    /// Use a leading warning emoji in a long title, preview, or both. After
+    /// truncation, check the width and age in selected, plain, and marker rows.
     #[test]
     fn dashboard_rows_keep_the_age_beside_cut_emoji() {
         let sign = "\u{26A0}\u{FE0F}";
@@ -1588,8 +1588,8 @@ mod tests {
         }
     }
 
-    /// Fill exactly `cols` columns down to a 1-column terminal, whatever the title and
-    /// preview hold, and keep the age whole once every cell has room.
+    /// Check every width from 1 to 40 columns with wide and narrow text.
+    /// Keep the full age whenever we have room for all the cells.
     #[test]
     fn dim_preview_row_is_column_exact_at_narrow_widths() {
         let texts = [
@@ -1900,8 +1900,8 @@ mod tests {
         assert_eq!(b.width(), 40, "{b:?}");
     }
 
-    /// Render `o` on a blank `cols`-wide screen and return its bottom row, from the
-    /// left corner on.
+    /// Render `o` on a blank screen `cols` columns wide. Return the bottom
+    /// border starting at the left corner.
     fn overlay_bottom(o: &Overlay, cols: u16) -> String {
         const ROWS: u16 = 12;
         let app = App::new_foreground(ROWS, cols);
@@ -1914,7 +1914,7 @@ mod tests {
         row.trim_start().to_string()
     }
 
-    /// Keep the corner and one dash on each side of the footer, whatever its length.
+    /// Preserve both corners and the adjacent dashes even with a long footer.
     #[test]
     fn overlay_footer_stays_inside_the_border() {
         for bw in 3..=40usize {
@@ -1934,8 +1934,8 @@ mod tests {
         }
     }
 
-    /// Clip the peek footer, with its upgrade notice, inside the 60-column box of an
-    /// 80-column terminal.
+    /// On an 80-column terminal, fit the Peek footer and upgrade notice
+    /// inside the 60-column box.
     #[test]
     fn peek_footer_is_clipped_before_the_corner() {
         let mut app = App::new_foreground(24, 80);

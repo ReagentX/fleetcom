@@ -2151,13 +2151,13 @@ fn unencodable_modifiers_and_keys_are_dropped() {
     );
 }
 
-/// Refuse an oversized attached paste before sending it would close the connection, and
-/// say so in the attached bar: the only line fleetcom draws there.
+/// Accept a paste of exactly `MAX_PASTE` bytes. With one more byte, warn
+/// in the attached bar and send nothing to avoid closing the connection.
 #[test]
 fn oversized_paste_is_refused_in_the_attached_bar() {
     use crate::{emulator::Emulator, preview::ScreenFacts};
 
-    // The bar is the bottom row of the drawn screen.
+    // Read the attached bar from the last row of the rendered screen.
     let bar = |app: &mut App| {
         let mut screen = Emulator::new(app.rows, app.cols, 0);
         screen.process(painted(app).as_bytes());
@@ -2167,7 +2167,6 @@ fn oversized_paste_is_refused_in_the_attached_bar() {
     app.views = vec![view(1, crate::testutil::here(), false, None)];
     let sent = app.record_sends();
 
-    // The boundary value is accepted.
     app.on_paste(&"x".repeat(MAX_PASTE));
     assert!(
         matches!(&sent.lock().unwrap()[..], [Command::Paste { id: 1, bytes }] if bytes.len() == MAX_PASTE),

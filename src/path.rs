@@ -3,10 +3,11 @@
 
 use std::path::{Component, Path, PathBuf};
 
-/// Path held by an environment variable, or `None` if `value` is empty. An empty
-/// path cannot be opened, and joining a component to it gives a path relative to
-/// the current directory of the reading process. Any other value is kept verbatim,
-/// relative paths and whitespace included.
+/// Return `None` for an empty environment variable. Preserve every other
+/// value verbatim, including relative paths and whitespace.
+///
+/// We can't open an empty path. If we append a filename to one, we look
+/// for the file in the current directory.
 pub fn from_env_value(value: impl Into<PathBuf>) -> Option<PathBuf> {
     let path = value.into();
     (!path.as_os_str().is_empty()).then_some(path)
@@ -29,8 +30,8 @@ pub fn abbreviate(path: &Path) -> String {
     s.into_owned()
 }
 
-/// Expand a leading `~` (alone or `~/…`) to `home`. With `home` unset or empty,
-/// leave the `~` as typed: an empty prefix would turn `~/x` into `/x`.
+/// Expand `~` and `~/…` using `home`. With `home` unset or empty, leave
+/// `~` intact so we don't expand `~/x` to `/x`.
 fn expand_tilde(s: &str, home: Option<&str>) -> String {
     if let Some(rest) = s.strip_prefix('~')
         && (rest.is_empty() || rest.starts_with('/'))
@@ -110,11 +111,11 @@ mod tests {
             assert_eq!(expand_tilde("~", home), "~", "{home:?}");
             assert_eq!(expand_tilde("~/x", home), "~/x", "{home:?}");
         }
-        // `~user` is not this user's home.
+        // Leave `~user` intact.
         assert_eq!(expand_tilde("~other/x", Some("/home/u")), "~other/x");
     }
 
-    /// Whitespace and relative paths are values.
+    /// Preserve whitespace and relative paths.
     #[test]
     fn from_env_value_rejects_only_the_empty_string() {
         assert_eq!(from_env_value(""), None);

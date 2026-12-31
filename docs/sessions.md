@@ -21,7 +21,7 @@ Each session is stored in one JSON file. The session directory is resolved in th
 
 | Condition | Session directory |
 | -- | -- |
-| `FLEETCOM_CONFIG_DIR` is set and non-empty | `$FLEETCOM_CONFIG_DIR/sessions` |
+| Nonempty `FLEETCOM_CONFIG_DIR` | `$FLEETCOM_CONFIG_DIR/sessions` |
 | Linux default | `${XDG_CONFIG_HOME:-~/.config}/fleetcom/sessions` |
 | macOS default | `~/Library/Application Support/fleetcom/sessions` |
 

@@ -1,6 +1,5 @@
-//! Run the real client on a private PTY and resize it at the moments a resize is easily
-//! lost: while it waits for the daemon, and while input is pending. A client that loses
-//! the resize keeps the old size until the next one.
+//! Resize a private PTY while waiting for the daemon and while typing.
+//! If we miss a resize, we keep drawing at the old size until the next one.
 
 mod common;
 
@@ -28,46 +27,47 @@ use rustix::process::{WaitId, WaitIdOptions, waitid};
 
 use common::{RuntimeDir, scratch, start_daemon, wait_until};
 
-/// Reached only on failure: a passing wait ends as soon as its condition holds.
+/// Stop waiting on success. Allow up to ten seconds before failing.
 const LIMIT: Duration = Duration::from_secs(10);
 
-/// How much of the client's output a failure quotes, in bytes.
+/// Bytes of client output to include in a failure message.
 const TAIL: usize = 600;
 
 const COLS: u16 = 80;
 const START_ROWS: u16 = 24;
 const NEW_ROWS: u16 = 25;
 
-/// Keys to type before a client counts as busy reading: far more than a PTY holds unread.
+/// Write more than a PTY buffer of keystrokes to confirm ongoing reads.
 const FLOWING: usize = 32 * 1024;
 
-/// Clients to type at and resize. crossterm's default event source loses a resize only if
-/// the client learns of the typing first. A client stopped between learning of it and
-/// reading it can learn of the resize first instead: about one round in five on macOS.
+/// With crossterm's default Unix event source, we only lose the resize
+/// when we see input first. If we stop the client between the readiness
+/// notification and the read, we may see the resize first instead (about
+/// one round in five on macOS). Repeat with fresh clients.
 const ROUNDS: usize = 5;
 
-/// The real client on its own PTY, and everything it has written there.
+/// A client process, its private PTY, and the output collected so far.
 struct Client {
     child: Box<dyn Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
-    /// Taken by `hold_key`.
+    /// Transfer ownership to the writer thread in `hold_key`.
     writer: Option<Box<dyn Write + Send>>,
     output: Receiver<Vec<u8>>,
     painted: Vec<u8>,
-    // Removed after `Drop` has reaped the client.
+    // Keep the directory until we reap the client in `Drop`.
     _dir: RuntimeDir,
 }
 
 impl Client {
-    /// Start the client with `args`. `runtime` is the directory of the daemon to use. Without
-    /// one, every directory is the client's own scratch directory.
+    /// Start the client with `args` in a private scratch directory. Use that
+    /// directory for the daemon too unless the caller supplies `runtime`.
     fn start(tag: &str, args: &[&str], runtime: Option<&Path>) -> Self {
         let dir = scratch(tag);
         let pair = native_pty_system().openpty(size(START_ROWS)).unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_fleetcom"));
         cmd.args(args);
-        // Inherit nothing: the test itself may run inside a fleetcom task, and the client
-        // must never find the user's daemon.
+        // We may be running inside a fleetcom task. Clear the environment
+        // so we can't connect to the user's daemon.
         cmd.env_clear();
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.env("SHELL", "/bin/sh");
@@ -78,7 +78,7 @@ impl Client {
         cmd.env("FLEETCOM_RUNTIME_DIR", runtime.unwrap_or(&dir));
         cmd.cwd(&*dir);
         let child = pair.slave.spawn_command(cmd).unwrap();
-        // Hold no slave descriptor: the reader ends when the client's copies close.
+        // Close our copy so we stop reading on client exit.
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().unwrap();
@@ -106,14 +106,15 @@ impl Client {
         Pid::from_raw(self.child.process_id().unwrap() as i32)
     }
 
-    /// Type `j` without pause until the returned flag is cleared. It moves the selection
-    /// down: nothing in an empty fleet. Return once the client is busy reading.
+    /// Write `j` repeatedly in a background thread. With no tasks, we can't
+    /// change the selection. After at least `FLOWING` bytes, return a flag
+    /// the caller can clear to stop typing.
     fn hold_key(&mut self) -> Arc<AtomicBool> {
         let mut writer = self.writer.take().unwrap();
         let held = Arc::new(AtomicBool::new(true));
         let typed = Arc::new(AtomicUsize::new(0));
         let (hold, count) = (Arc::clone(&held), Arc::clone(&typed));
-        // The PTY blocks the writer whenever the client is behind.
+        // Write on a separate thread so we can resize even with a full PTY buffer.
         thread::spawn(move || {
             let keys = [b'j'; 512];
             while hold.load(Ordering::Relaxed) && writer.write_all(&keys).is_ok() {
@@ -125,7 +126,7 @@ impl Client {
         held
     }
 
-    /// Whether the PTY holds input that the client has not read.
+    /// Check for unread input on the slave side of the PTY.
     fn has_unread_input(&self) -> bool {
         let tty = File::options()
             .read(true)
@@ -139,8 +140,8 @@ impl Client {
         self.master.resize(size(rows)).unwrap();
     }
 
-    /// Wait until the client has written `needle`, and return the offset of its end. Fail
-    /// with `why` after `LIMIT`, or as soon as the client is gone.
+    /// Return the byte offset just past `needle` in the client output.
+    /// Fail with `why` on timeout or disconnection.
     fn expect(&mut self, needle: &str, why: &str) -> usize {
         let deadline = Instant::now() + LIMIT;
         loop {
@@ -155,18 +156,18 @@ impl Client {
         }
     }
 
-    /// Answer the startup keyboard probe, then wait for the first frame and return it with
-    /// everything before it. The client waits 2 s for a terminal that does not answer.
+    /// Answer the keyboard probe to avoid a two-second timeout. Return all
+    /// output through the end of the first frame.
     fn first_frame(&mut self) -> &[u8] {
         self.expect("\x1b[c", "no keyboard probe");
         let writer = self.writer.as_mut().unwrap();
         writer.write_all(b"\x1b[?1;2c").unwrap();
-        // Every frame is one synchronized update.
+        // Look for the end of the first synchronized update.
         let end = self.expect("\x1b[?2026l", "no first frame");
         &self.painted[..end]
     }
 
-    /// Stop the client and wait until the kernel reports it stopped.
+    /// Send `SIGSTOP` and confirm the stop with `waitid`.
     fn stop(&mut self) {
         kill(self.pid(), Signal::SIGSTOP).unwrap();
         let pid = rustix::process::Pid::from_raw(self.pid().as_raw()).unwrap();
@@ -180,11 +181,11 @@ impl Client {
         assert!(stopped, "the client did not stop; {}", self.tail());
     }
 
-    /// The end of what the client has written, for a failure message.
+    /// Include the last `TAIL` bytes of output in the failure message.
     fn tail(&mut self) -> String {
         self.painted.extend(self.output.try_iter().flatten());
         let from = self.painted.len().saturating_sub(TAIL);
-        // `Debug` escapes the control characters.
+        // Use `Debug` to escape control characters.
         let text = String::from_utf8_lossy(&self.painted[from..]);
         format!("its output ends with {text:?}")
     }
@@ -206,8 +207,8 @@ fn size(rows: u16) -> PtySize {
     }
 }
 
-/// The cursor move that begins screen row `rows`. Every frame draws all its rows, so this
-/// is written only for a terminal at least that tall.
+/// Return the escape sequence for column one of row `rows`. Since we draw
+/// every row, we can check for this sequence to verify the minimum height.
 fn row(rows: u16) -> String {
     format!("\x1b[{rows};1H")
 }
@@ -219,12 +220,12 @@ fn end_of(text: &[u8], needle: &str) -> Option<usize> {
         .map(|at| at + needle.len())
 }
 
-/// Draw the first frame for a resize made while the client waits for the daemon. That wait
-/// has no time limit, and the client has no `SIGWINCH` handler until its keyboard probe.
+/// Resize while waiting for the daemon, before we register a `SIGWINCH`
+/// handler. Check the height of the first frame.
 #[test]
 fn a_resize_while_waiting_for_the_daemon_is_in_the_first_frame() {
-    // Bound before the client, so dropped after it: a client that finds no daemon starts
-    // one.
+    // Declare the daemon first so we drop it last. Otherwise, we risk
+    // starting a replacement daemon during cleanup.
     let (dir, _daemon, slot) = start_daemon("resize_wait", |_| {});
     let mut client = Client::start("resize_wait_client", &[], Some(&dir));
     client.expect("serving another client", "no notice of the wait");
@@ -239,9 +240,9 @@ fn a_resize_while_waiting_for_the_daemon_is_in_the_first_frame() {
     );
 }
 
-/// Draw the new size when a resize comes while typing is unread. The client is stopped as it
-/// reads, so the resize is certain to come after keys that are still in the PTY, and both are
-/// pending when the client continues.
+/// Stop the client during a stream of keystrokes. Confirm unread input
+/// before resizing so we have both events pending on resume. Check for
+/// a redraw at the new height.
 #[test]
 fn a_resize_that_arrives_with_typing_is_painted() {
     for round in 1..=ROUNDS {
@@ -253,7 +254,7 @@ fn a_resize_that_arrives_with_typing_is_painted() {
         assert!(unread, "no typing is pending; {}", client.tail());
         client.resize(NEW_ROWS);
         kill(client.pid(), Signal::SIGCONT).unwrap();
-        // The client reads typing before it looks for a resize.
+        // Stop typing so we can drain the input queue and process the resize.
         held.store(false, Ordering::Relaxed);
         client.expect(
             &row(NEW_ROWS),

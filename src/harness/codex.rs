@@ -917,7 +917,7 @@ mod tests {
                 "{capture:?}"
             );
         }
-        // Nothing is left beside the store.
+        // Check for stray files alongside `sessions/`.
         assert_eq!(siblings(&home.join("sessions")), ["sessions"]);
     }
 

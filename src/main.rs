@@ -302,9 +302,9 @@ fn run() -> io::Result<()> {
     // enabled) is what keeps the reply out of the line discipline. `false` on
     // any error: degrade to plain Enter, never to broken input.
     let kitty = supports_keyboard_enhancement().unwrap_or(false);
-    // Read the size again: the wait for the daemon has no time limit, and a resize
-    // during it is not reported. crossterm installs its SIGWINCH handler when its event
-    // source is first used, by the probe above, so any later resize arrives as an event.
+    // We can wait indefinitely for the daemon. Since we first register
+    // crossterm's SIGWINCH handler during the keyboard probe, read the
+    // size again to catch any resize we missed while waiting.
     if let Ok((new_cols, new_rows)) = size()
         && (new_cols, new_rows) != (cols, rows)
     {
