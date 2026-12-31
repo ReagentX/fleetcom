@@ -182,7 +182,7 @@ Press uppercase `Q` to stop the daemon and terminate each task's process group: 
 
 #### Grouping and tagging
 
-Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold.
+Press `s` to cycle through state, dir, and custom grouping. In the header strip `by state · dir · custom`, the active mode is bold. On a narrow terminal, the least important hints and header parts are left out whole, in every bar, and the strip is shortened to the active mode, as in `by custom`.
 
 To the left of the strip are nonzero tallies in [status glyph](#status-glyphs) order, as in `● 3  ✻ 1  ∙ 27  ✓ 3  ✗ 1`. `fleetcom` counts each task under the same glyph it draws in the row, so an agent working through a quiet spell is counted under `●`. When you have stopped tasks, ` · N stopped` follows the glyph tallies, or `N stopped` is shown on its own. When you have upgradable tasks, `↑ N` is shown last, after a wider gap; those tasks are also counted under their status glyphs. An empty dashboard has no tallies.
 

@@ -111,13 +111,13 @@ Press `Space` to peek at the selected task's live screen in a read-only box over
   │ running 3 tests                                     │
   │ test result: ok. 42 passed; 0 failed                │
   │                                                     │
-  └ space/esc close · enter attach · preview: floor ────┘
+  └─ space/esc close · enter attach · preview: floor ───┘
 ```
 
 Press `Enter` to attach to the task. Keystrokes are then forwarded to its PTY, except for the reserved background chord shown in the status bar:
 
 ```text
-  [attached] npm run dev                       Ctrl-\ background
+  [attached] npm run dev    Ctrl-\ background
 ```
 
 Press `Ctrl-\` to return to the dashboard.

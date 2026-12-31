@@ -111,54 +111,34 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
     let sel_row = app.selected_row(&list);
     let (start, count) = scroll_window(sel_row.unwrap_or(0), list.len(), height);
 
-    // Daemon-backed is the unmarked default; call out foreground (ephemeral) mode.
-    let mode_tag = if app.daemon_backed {
-        ""
-    } else {
-        " · foreground"
-    };
     // When the list is clipped, say where the selection sits in the fleet (task
     // position, not row position: section headers don't count).
-    let scroll_tag = match sel_row {
-        Some(s) if list.len() > height => {
-            let pos = list[..=s]
-                .iter()
-                .filter(|r| matches!(r, Row::Task(_)))
-                .count();
-            format!(" · {pos}/{}", app.views.len())
-        }
-        _ => String::new(),
-    };
-    // Build and pad the complete header before styling each intensity run.
-    let prefix = header_prefix(&app.views);
-    let suffix = format!("{mode_tag}{scroll_tag}");
-    let segs = header_segments(&prefix, app.group_mode, &suffix);
-    let plain: String = segs.iter().map(|(t, _)| t.as_str()).collect();
-    let display = pad(&plain, cols);
-    let mut chars = display.chars();
+    let position = sel_row.filter(|_| list.len() > height).map(|s| {
+        let pos = list[..=s]
+            .iter()
+            .filter(|r| matches!(r, Row::Task(_)))
+            .count();
+        format!("{pos}/{}", app.views.len())
+    });
     queue!(out, MoveTo(0, 0))?;
-    for (text, attr) in &segs {
-        let n = text.chars().count();
-        if n == 0 {
-            continue;
-        }
-        let piece: String = chars.by_ref().take(n).collect();
-        if piece.is_empty() {
-            break; // ran off the truncated end; attributes are already reset
-        }
+    let mut blank = cols;
+    for (text, attr) in header_runs(
+        &app.views,
+        app.group_mode,
+        !app.daemon_backed,
+        position,
+        cols,
+    ) {
+        blank -= text.width();
         // Reset between runs so Bold and Dim are not stacked.
         queue!(
             out,
-            SetAttribute(*attr),
-            Print(piece),
+            SetAttribute(attr),
+            Print(text),
             SetAttribute(Attribute::Reset)
         )?;
     }
-    // Whatever `pad` appended past the segments is blank padding: unstyled.
-    let rest: String = chars.collect();
-    if !rest.is_empty() {
-        queue!(out, Print(rest))?;
-    }
+    queue!(out, Print(" ".repeat(blank)))?;
     put(out, 1, "", cols)?;
 
     let mut y = list_top;
@@ -203,7 +183,7 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
     let footer = match app.mode {
         Mode::Spawn => tab_hint("  enter run", "agents", app.agents.len()),
         Mode::Jump { .. } => format!("  {JUMP_HINT}"),
-        _ => dashboard_hint(app.chord_target()),
+        _ => dashboard_hint(app.chord_target(), cols),
     };
     dim(out, rows.saturating_sub(1), &footer, cols)?;
 
@@ -214,14 +194,62 @@ fn render_dashboard(out: &mut impl Write, app: &App) -> io::Result<()> {
     Ok(())
 }
 
-/// Build the dashboard's bottom key hint. Include `Ctrl-]` only with a
-/// flagship destination; omit the hint when no task is marked.
-fn dashboard_hint(chord: Option<Target>) -> String {
-    let mut hint = String::from("  ↑↓ select · enter attach · space peek · ? guide");
-    if let Some(Target::Flagship(_)) = chord {
-        hint.push_str(" · Ctrl-] flagship");
+/// Blank columns before the header, the dashboard footer and the attached bar.
+const MARGIN: usize = 2;
+/// Separator between hints, and between facts in the header.
+const DOT: &str = " · ";
+
+/// Fit a bar into `cols` columns, `margin` blank ones included. Keep the margin
+/// at every width: the first element starts in the same column whichever one it
+/// is.
+fn fit_line<K: Copy + PartialEq>(
+    elements: Vec<Element<K>>,
+    shed: &[K],
+    elastic: Option<K>,
+    margin: usize,
+    cols: usize,
+) -> String {
+    let margin = cols.min(margin);
+    let mut line = " ".repeat(margin);
+    for (_, text) in fit(elements, shed, elastic, cols - margin) {
+        line.push_str(&text);
     }
-    hint
+    line
+}
+
+/// Hints in the dashboard footer, in display order.
+#[derive(Clone, Copy, PartialEq)]
+enum DashboardHint {
+    Select,
+    Attach,
+    Peek,
+    Guide,
+    Chord,
+}
+
+/// Build the dashboard's bottom key hint within `cols` columns. Include `Ctrl-]`
+/// only with a flagship destination; omit the hint when no task is marked.
+fn dashboard_hint(chord: Option<Target>, cols: usize) -> String {
+    use DashboardHint::{Attach, Chord, Guide, Peek, Select};
+    let mut hints = vec![
+        (Select, "↑↓ select"),
+        (Attach, "enter attach"),
+        (Peek, "space peek"),
+        (Guide, "? guide"),
+    ];
+    if let Some(Target::Flagship(_)) = chord {
+        hints.push((Chord, "Ctrl-] flagship"));
+    }
+    let elements = hints
+        .into_iter()
+        .map(|(key, hint)| Element {
+            key,
+            sep: DOT,
+            forms: vec![hint.to_string()],
+        })
+        .collect();
+    // `? guide` remains: every other key is listed there.
+    fit_line(elements, &[Chord, Select, Peek, Attach], None, MARGIN, cols)
 }
 
 /// Prefer an active notice over persistent status text.
@@ -283,12 +311,38 @@ fn prompt_line(dir: Option<&str>, group: Option<&str>) -> String {
 /// as `N stopped` because we leave their glyph blank.
 const TALLY_GLYPHS: [&str; 5] = ["●", "✻", "∙", "✓", "✗"];
 
-/// The header up to the grouping strip: the name, then a `<glyph> <n>` tally
-/// per nonzero `TALLY_GLYPHS` bucket, then `N stopped` when any row is stopped,
-/// then `↑ N` when any row is upgradable.
+/// Elements of the dashboard header, in display order.
+#[derive(Clone, Copy, PartialEq)]
+enum HeaderPart {
+    Name,
+    Tally,
+    Stopped,
+    Upgrades,
+    Strip,
+    Foreground,
+    Position,
+}
+
+/// Build the header within `cols` columns, split into Bold and Dim runs: the
+/// name, a `<glyph> <n>` tally per nonzero `TALLY_GLYPHS` bucket, `N stopped` and
+/// `↑ N` when nonzero, the grouping strip, `foreground`, and the `position` of
+/// the selection. Dim the strip except for `by` and the active mode.
+///
 /// Use `status_glyph` for both drawing and counting. For an agent working through
 /// a quiet spell, draw and count `●` even in `Lifecycle::Idle`.
-fn header_prefix(views: &[TaskView]) -> String {
+fn header_runs(
+    views: &[TaskView],
+    active: GroupMode,
+    foreground: bool,
+    position: Option<String>,
+    cols: usize,
+) -> Vec<(String, Attribute)> {
+    use HeaderPart::{Foreground, Name, Position, Stopped, Strip, Tally, Upgrades};
+    // Keep the displayed order aligned with the grouping cycle.
+    const MODES: [GroupMode; 3] = [GroupMode::State, GroupMode::Dir, GroupMode::Custom];
+    // Separate the counts from the name.
+    const GAP: &str = "   ";
+
     let mut counts = [0usize; TALLY_GLYPHS.len()];
     let mut stopped = 0usize;
     let mut upgradable = 0usize;
@@ -300,47 +354,81 @@ fn header_prefix(views: &[TaskView]) -> String {
         }
         upgradable += usize::from(v.upgrade.is_some());
     }
-    let mut tally = TALLY_GLYPHS
+    let tallies: Vec<String> = TALLY_GLYPHS
         .iter()
         .zip(counts)
         .filter(|&(_, n)| n > 0)
         .map(|(g, n)| format!("{g} {n}"))
-        .collect::<Vec<_>>()
-        .join("  ");
-    if stopped > 0 {
-        let sep = if tally.is_empty() { "" } else { " · " };
-        tally = format!("{tally}{sep}{stopped} stopped");
-    }
-    // Separate `↑` with a wider gap because we already counted these rows by glyph.
-    // Place the upgrade count before the grouping mode to prioritize it when we clip
-    // the right edge.
-    if upgradable > 0 {
-        let sep = if tally.is_empty() { "" } else { "   " };
-        tally = format!("{tally}{sep}↑ {upgradable}");
-    }
-    // With no tasks, keep one gap between the name and grouping strip.
-    let gap = if tally.is_empty() { "" } else { "   " };
-    format!("  fleetcom{gap}{tally}      by ")
-}
+        .collect();
 
-/// Split the header into Bold and Dim runs, emphasizing only the active mode.
-fn header_segments(prefix: &str, active: GroupMode, suffix: &str) -> Vec<(String, Attribute)> {
-    // Keep the displayed order aligned with the grouping cycle.
-    const STRIP: [GroupMode; 3] = [GroupMode::State, GroupMode::Dir, GroupMode::Custom];
-    let mut segs = vec![(prefix.to_string(), Attribute::Bold)];
-    for (i, m) in STRIP.iter().enumerate() {
-        if i > 0 {
-            segs.push((" · ".to_string(), Attribute::Dim));
-        }
-        let attr = if *m == active {
-            Attribute::Bold
+    // Keep the count of the fleet to the last: the glyph tallies, else `N stopped`,
+    // else the name, because an empty fleet has nothing to count or group.
+    let remains = match (tallies.is_empty(), stopped) {
+        (false, _) => Tally,
+        (true, 1..) => Stopped,
+        (true, 0) => Name,
+    };
+    // Shorten the strip to the active mode before the counts go. The name goes
+    // early: it carries no information.
+    let mut shed = vec![Strip, Stopped, Name, Upgrades, Strip, Position, Foreground];
+    shed.retain(|part| *part != remains);
+
+    let when = |on: bool, text: String| Vec::from_iter(on.then_some(text));
+    let elements = [
+        (Name, "", vec!["fleetcom".to_string()]),
+        (Tally, GAP, when(!tallies.is_empty(), tallies.join("  "))),
+        (
+            Stopped,
+            if tallies.is_empty() { GAP } else { DOT },
+            when(stopped > 0, format!("{stopped} stopped")),
+        ),
+        // Use the wider gap because we already counted these rows by glyph.
+        (
+            Upgrades,
+            GAP,
+            when(upgradable > 0, format!("↑ {upgradable}")),
+        ),
+        (
+            Strip,
+            "      ",
+            vec![
+                format!("by {}", MODES.map(GroupMode::label).join(DOT)),
+                format!("by {}", active.label()),
+            ],
+        ),
+        // The daemon is the unmarked default: call out only the ephemeral mode.
+        (Foreground, DOT, when(foreground, "foreground".to_string())),
+        (Position, DOT, Vec::from_iter(position)),
+    ]
+    .map(|(key, sep, forms)| Element { key, sep, forms });
+
+    let margin = cols.min(MARGIN);
+    let mut runs = Vec::new();
+    let mut bold = " ".repeat(margin);
+    for (part, text) in fit(elements.into(), &shed, None, cols - margin) {
+        if part == Strip
+            && let Some((gap, modes)) = text.split_once("by ")
+        {
+            runs.push((format!("{bold}{gap}by "), Attribute::Bold));
+            bold.clear();
+            for (i, mode) in modes.split(DOT).enumerate() {
+                if i > 0 {
+                    runs.push((DOT.to_string(), Attribute::Dim));
+                }
+                let attr = if mode == active.label() {
+                    Attribute::Bold
+                } else {
+                    Attribute::Dim
+                };
+                runs.push((mode.to_string(), attr));
+            }
         } else {
-            Attribute::Dim
-        };
-        segs.push((m.label().to_string(), attr));
+            bold.push_str(&text);
+        }
     }
-    segs.push((suffix.to_string(), Attribute::Bold));
-    segs
+    runs.push((bold, Attribute::Bold));
+    runs.retain(|(text, _)| !text.is_empty());
+    runs
 }
 
 /// A task's display label: its custom name when set, else the literal command.
@@ -475,9 +563,14 @@ struct Overlay<'a> {
     label: &'a str,
     /// Body lines; blank for missing rows.
     body: &'a [String],
-    /// Leave a dash between the footer and each bottom corner. Truncate the
-    /// footer as needed. With no space between the dashes, omit the footer.
+    /// Text on the bottom border, truncated to `footer_room`.
     footer: &'a str,
+}
+
+/// Columns for the footer of an overlay `bw` columns wide: leave a corner and a
+/// dash at each end. With no space between the dashes, omit the footer.
+fn footer_room(bw: usize) -> usize {
+    bw.saturating_sub(4)
 }
 
 /// Paint a centered overlay, then overwrite the bottom border with its footer.
@@ -509,8 +602,7 @@ fn render_overlay(out: &mut impl Write, app: &App, o: &Overlay) -> io::Result<()
         out,
         MoveTo((x0 + 2) as u16, by),
         SetAttribute(Attribute::Dim),
-        // Skip one dash on the left and reserve one before the right corner.
-        Print(truncate(o.footer, inner_w.saturating_sub(2))),
+        Print(truncate(o.footer, footer_room(o.bw))),
         SetAttribute(Attribute::Reset)
     )
 }
@@ -532,14 +624,8 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
         .map_or((&[], false), |s| (&s.lines, s.alt_screen));
     let tail = peek_window(lines, bh.saturating_sub(2), alt_screen);
 
-    // Show the jump controls while armed. In this mode, press Space or Enter
-    // to cancel the jump.
-    // Include the preview source and any in-process matcher in either mode.
-    let keys = match app.mode {
-        Mode::Jump { .. } => JUMP_HINT,
-        _ => "space/esc close · enter attach",
-    };
-    let footer = peek_footer(keys, v);
+    let armed = matches!(app.mode, Mode::Jump { .. });
+    let footer = peek_footer(armed, v, footer_room(bw));
     render_overlay(
         out,
         app,
@@ -553,18 +639,46 @@ fn render_peek(out: &mut impl Write, app: &App) -> io::Result<()> {
     )
 }
 
-/// Format the peek footer from `keys`, the optional upgrade notice, and the preview
-/// source. Put the notice before `preview:` so we keep it longer when clipping the
-/// footer from the right.
-fn peek_footer(keys: &str, v: &TaskView) -> String {
-    let upgrade = v
-        .upgrade
-        .as_deref()
-        .map_or_else(String::new, |u| format!(" · {u}"));
-    format!(
-        " {keys}{upgrade} · preview: {} ",
-        preview_provenance(&v.preview)
-    )
+/// Elements of the peek footer, in display order.
+#[derive(Clone, Copy, PartialEq)]
+enum PeekPart {
+    Close,
+    Attach,
+    Upgrade,
+    Preview,
+}
+
+/// Build the peek footer within `room` columns, with a blank one at each end: the
+/// keys, the optional upgrade notice, and the preview source with any in-process
+/// matcher. While a jump is `armed`, show its controls in place of the keys:
+/// Space and Enter cancel it.
+fn peek_footer(armed: bool, v: &TaskView, room: usize) -> String {
+    use PeekPart::{Attach, Close, Preview, Upgrade};
+    let (close, attach) = if armed {
+        (JUMP_HINT, None)
+    } else {
+        ("space/esc close", Some("enter attach".to_string()))
+    };
+    let elements = [
+        (Close, vec![close.to_string()]),
+        (Attach, Vec::from_iter(attach)),
+        (Upgrade, Vec::from_iter(v.upgrade.clone())),
+        (
+            Preview,
+            vec![format!("preview: {}", preview_provenance(&v.preview))],
+        ),
+    ]
+    .map(|(key, forms)| Element {
+        key,
+        sep: DOT,
+        forms,
+    });
+    // The preview source goes first: it helps to diagnose a preview, not to act.
+    let end = room.min(1);
+    let shed = [Preview, Attach, Upgrade];
+    let mut footer = fit_line(elements.into(), &shed, None, 1, room - end);
+    footer.push_str(&" ".repeat(end));
+    footer
 }
 
 /// Return at most `height` lines from the bottom of the peek window. On the
@@ -1194,7 +1308,6 @@ fn attached_bar(
 ) -> String {
     use AttachedPart::{Background, Chord, Live, Move, Notice, Tag, Title};
     const GAP: &str = "    ";
-    const DOT: &str = " · ";
     let scrolled = scrollback > 0;
     let tag = if scrolled {
         format!("[scroll ↑{scrollback}]")
@@ -1227,14 +1340,7 @@ fn attached_bar(
         // Leaving scrollback is the usual next step, so `Live` goes last.
         (None, true) => &[Chord, Chord, Move, Title, Background, Live],
     };
-    // Keep the margin at every width: the first element starts in the same
-    // column whichever one it is.
-    let margin = cols.min(2);
-    let mut bar = " ".repeat(margin);
-    for (_, text) in fit(elements.into(), shed, Some(Title), cols - margin) {
-        bar.push_str(&text);
-    }
-    bar
+    fit_line(elements.into(), shed, Some(Title), MARGIN, cols)
 }
 
 /// Visible `(start, count)` window that includes the selected list item.
@@ -1833,28 +1939,35 @@ mod tests {
         assert!(!clipped.iter().any(|e| has_key(&body, e)), "{body:#?}");
     }
 
+    /// The header text for `views` in state grouping, on a wide terminal.
+    fn header_line(views: &[TaskView]) -> String {
+        let runs = header_runs(views, GroupMode::State, false, None, 200);
+        runs.into_iter().map(|(text, _)| text).collect()
+    }
+
     /// Use `status_glyph` to tally rows in glyph order. Omit empty tallies and
     /// print the stopped count last as `N stopped`.
     #[test]
-    fn header_prefix_tallies_the_row_glyphs() {
+    fn header_tallies_the_row_glyphs() {
         let row = |lifecycle, working| {
             let mut v = timed_view(lifecycle, None, None);
             v.preview.working = working;
             v
         };
-        let strip = |views: &[TaskView]| -> String {
-            let p = header_prefix(views);
-            let p = p.strip_prefix("  fleetcom").unwrap();
-            p.strip_suffix("      by ").unwrap().to_string()
+        let tally = |views: &[TaskView]| -> String {
+            let line = header_line(views);
+            let line = line.strip_prefix("  fleetcom").unwrap();
+            let tally = line.strip_suffix("      by state · dir · custom");
+            tally.unwrap().to_string()
         };
 
         // Empty fleet: no tallies, one gap between the name and the strip.
-        assert_eq!(header_prefix(&[]), "  fleetcom      by ");
+        assert_eq!(tally(&[]), "");
 
         // A working agent in a quiet spell is `Idle` but drawn and counted `●`.
         let quiet_agent = row(Lifecycle::Idle, true);
         assert_eq!(status_glyph(&quiet_agent), "●");
-        assert_eq!(strip(std::slice::from_ref(&quiet_agent)), "   ● 1");
+        assert_eq!(tally(std::slice::from_ref(&quiet_agent)), "   ● 1");
 
         // Every bucket, out of order: glyph order, `✓` and `✗` apart.
         let all = [
@@ -1867,29 +1980,25 @@ mod tests {
             quiet_agent.clone(),
             row(Lifecycle::Stopped, false),
         ];
-        assert_eq!(strip(&all), "   ● 2  ✻ 1  ∙ 1  ✓ 2  ✗ 1 · 1 stopped");
-        assert_eq!(
-            header_prefix(&all),
-            "  fleetcom   ● 2  ✻ 1  ∙ 1  ✓ 2  ✗ 1 · 1 stopped      by "
-        );
+        assert_eq!(tally(&all), "   ● 2  ✻ 1  ∙ 1  ✓ 2  ✗ 1 · 1 stopped");
 
         // Zero buckets are omitted.
         let sparse = [row(Lifecycle::Failed, false), row(Lifecycle::Active, false)];
-        assert_eq!(strip(&sparse), "   ✻ 1  ✗ 1");
+        assert_eq!(tally(&sparse), "   ✻ 1  ✗ 1");
 
         // Stopped alone, with no separator.
         let stopped = [
             row(Lifecycle::Stopped, false),
             row(Lifecycle::Stopped, false),
         ];
-        assert_eq!(strip(&stopped), "   2 stopped");
+        assert_eq!(tally(&stopped), "   2 stopped");
     }
 
     /// Count upgradable rows as `↑ N` after the tallies and any stopped count,
     /// with three spaces before `↑` and the count before `by`. Omit it at zero
     /// and also count every upgradable row under its glyph.
     #[test]
-    fn header_prefix_counts_upgradable_rows_apart() {
+    fn header_counts_upgradable_rows_apart() {
         let stale = |lifecycle, working| TaskView {
             upgrade: Some("upgrade available".into()),
             preview: Preview {
@@ -1901,23 +2010,270 @@ mod tests {
         let fresh = timed_view(Lifecycle::Active, None, None);
 
         assert_eq!(
-            header_prefix(std::slice::from_ref(&fresh)),
-            "  fleetcom   ✻ 1      by ",
+            header_line(std::slice::from_ref(&fresh)),
+            "  fleetcom   ✻ 1      by state · dir · custom",
             "no marker at zero"
         );
         assert_eq!(
-            header_prefix(&[stale(Lifecycle::Idle, true), fresh.clone()]),
-            "  fleetcom   ● 1  ✻ 1   ↑ 1      by "
+            header_line(&[stale(Lifecycle::Idle, true), fresh.clone()]),
+            "  fleetcom   ● 1  ✻ 1   ↑ 1      by state · dir · custom"
         );
         assert_eq!(
-            header_prefix(&[
+            header_line(&[
                 stale(Lifecycle::Active, false),
                 stale(Lifecycle::Idle, false),
                 timed_view(Lifecycle::Failed, None, None),
                 timed_view(Lifecycle::Stopped, None, None),
             ]),
-            "  fleetcom   ✻ 1  ∙ 1  ✗ 1 · 1 stopped   ↑ 2      by "
+            "  fleetcom   ✻ 1  ∙ 1  ✗ 1 · 1 stopped   ↑ 2      by state · dir · custom"
         );
+    }
+
+    /// Check `draw` at every width from 0 to 200. List the elements in `parts`
+    /// in display order: the gap before each, then its forms, longest first.
+    /// `last` is the index of the element that remains.
+    /// - Stay within the width, and draw `whole` wherever it fits.
+    /// - Draw every element in one of its forms, unless `last` is alone.
+    /// - As the width grows, never lose an element or return to a shorter form.
+    fn check_bar(
+        whole: &str,
+        parts: &[(&str, &[&str])],
+        last: usize,
+        draw: impl Fn(usize) -> String,
+    ) {
+        let mut before = vec![0; parts.len()];
+        for cols in 0..=200 {
+            let bar = draw(cols);
+            let case = format!("cols {cols}: {bar:?}");
+            assert!(bar.width() <= cols, "too wide at {case}");
+            if cols >= whole.width() {
+                assert_eq!(bar, whole, "cols {cols}");
+            }
+            // Rank each element: 0 when absent, higher for a longer form.
+            let mut ranks = vec![0; parts.len()];
+            let mut rest = bar.trim();
+            for (rank, (gap, forms)) in ranks.iter_mut().zip(parts) {
+                let first = rest.len() == bar.trim().len();
+                let text = if first {
+                    Some(rest)
+                } else {
+                    rest.strip_prefix(gap)
+                };
+                let found = text.and_then(|text| {
+                    (1..=forms.len())
+                        .rev()
+                        .zip(*forms)
+                        .find_map(|(rank, form)| Some((rank, text.strip_prefix(form)?)))
+                });
+                if let Some(found) = found {
+                    (*rank, rest) = found;
+                }
+            }
+            if ranks.iter().all(|rank| *rank == 0) {
+                assert!(!rest.is_empty() || cols <= 2, "nothing left at {case}");
+                let kept = rest.trim_end_matches('…');
+                assert!(parts[last].1[0].starts_with(kept), "partial at {case}");
+            } else {
+                assert_eq!(rest, "", "partial at {case}");
+                assert!(ranks[last] > 0, "wrong element left at {case}");
+            }
+            let kept = ranks.iter().zip(&before).all(|(now, before)| now >= before);
+            assert!(kept, "element lost or shortened at {case}");
+            before = ranks;
+        }
+    }
+
+    /// The fleet from the design: 31 tasks under glyphs, 13 stopped, and one
+    /// upgradable.
+    fn mixed_fleet() -> Vec<TaskView> {
+        let rows = [
+            (2, Lifecycle::Idle, true),
+            (2, Lifecycle::Active, false),
+            (26, Lifecycle::Idle, false),
+            (1, Lifecycle::Failed, false),
+            (13, Lifecycle::Stopped, false),
+        ];
+        let mut views = Vec::new();
+        for (count, lifecycle, working) in rows {
+            for _ in 0..count {
+                let mut v = timed_view(lifecycle, None, None);
+                v.id = views.len() as u64 + 1;
+                v.preview.working = working;
+                views.push(v);
+            }
+        }
+        views[0].upgrade = Some("upgrade available".into());
+        views
+    }
+
+    /// `n` tasks in one state.
+    fn uniform_fleet(n: usize, lifecycle: Lifecycle) -> Vec<TaskView> {
+        vec![timed_view(lifecycle, None, None); n]
+    }
+
+    /// Drop header elements by priority at every width, for a mixed fleet, a
+    /// fleet of stopped tasks and an empty one.
+    #[test]
+    fn header_gains_elements_and_never_loses_one_as_it_widens() {
+        let position = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        for (active, short) in [
+            (GroupMode::State, "by state"),
+            (GroupMode::Dir, "by dir"),
+            (GroupMode::Custom, "by custom"),
+        ] {
+            let strip: (&str, &[&str]) = ("      ", &["by state · dir · custom", short]);
+            let draw = |views: &[TaskView], foreground, at: &str, cols| -> String {
+                let runs = header_runs(views, active, foreground, position(at), cols);
+                runs.into_iter().map(|(text, _)| text).collect()
+            };
+
+            let views = mixed_fleet();
+            check_bar(
+                "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by state · dir · custom · foreground · 12/44",
+                &[
+                    ("", &["fleetcom"]),
+                    ("   ", &["● 2  ✻ 2  ∙ 26  ✗ 1"]),
+                    (" · ", &["13 stopped"]),
+                    ("   ", &["↑ 1"]),
+                    strip,
+                    (" · ", &["foreground"]),
+                    (" · ", &["12/44"]),
+                ],
+                1,
+                |cols| draw(&views, true, "12/44", cols),
+            );
+
+            let views = uniform_fleet(13, Lifecycle::Stopped);
+            check_bar(
+                "  fleetcom   13 stopped      by state · dir · custom · 12/13",
+                &[
+                    ("", &["fleetcom"]),
+                    ("   ", &["13 stopped"]),
+                    strip,
+                    (" · ", &["12/13"]),
+                ],
+                1,
+                |cols| draw(&views, false, "12/13", cols),
+            );
+
+            check_bar(
+                "  fleetcom      by state · dir · custom · foreground",
+                &[("", &["fleetcom"]), strip, (" · ", &["foreground"])],
+                0,
+                |cols| draw(&[], true, "", cols),
+            );
+        }
+    }
+
+    /// Check the header at the widths where an element goes.
+    #[test]
+    fn header_drops_elements_by_priority() {
+        let mixed = mixed_fleet();
+        let stopped = uniform_fleet(13, Lifecycle::Stopped);
+        let active = uniform_fleet(40, Lifecycle::Active);
+        #[rustfmt::skip]
+        let cases = [
+            // Every element, in the order they go
+            (&mixed[..], "12/44", 101, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by state · dir · custom · foreground · 12/44"),
+            (&mixed, "12/44", 100, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by state · foreground · 12/44"),
+            (&mixed, "12/44", 85, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1   ↑ 1      by state · foreground · 12/44"),
+            (&mixed, "12/44", 72, "  ● 2  ✻ 2  ∙ 26  ✗ 1   ↑ 1      by state · foreground · 12/44"),
+            (&mixed, "12/44", 61, "  ● 2  ✻ 2  ∙ 26  ✗ 1      by state · foreground · 12/44"),
+            (&mixed, "12/44", 55, "  ● 2  ✻ 2  ∙ 26  ✗ 1 · foreground · 12/44"),
+            (&mixed, "12/44", 41, "  ● 2  ✻ 2  ∙ 26  ✗ 1 · foreground"),
+            (&mixed, "12/44", 33, "  ● 2  ✻ 2  ∙ 26  ✗ 1"),
+            (&mixed, "12/44", 20, "  ● 2  ✻ 2  ∙ 26  ✗…"),
+            // Only stopped tasks: their count remains.
+            (&stopped, "12/13", 58, "  fleetcom   13 stopped      by state · foreground · 12/13"),
+            (&stopped, "12/13", 57, "  13 stopped      by state · foreground · 12/13"),
+            (&stopped, "12/13", 46, "  13 stopped · foreground · 12/13"),
+            (&stopped, "12/13", 32, "  13 stopped · foreground"),
+            (&stopped, "12/13", 24, "  13 stopped"),
+            (&stopped, "12/13", 11, "  13 stopp…"),
+            // Nothing to count: the name remains.
+            (&[], "", 52, "  fleetcom      by state · dir · custom · foreground"),
+            (&[], "", 51, "  fleetcom      by state · foreground"),
+            (&[], "", 36, "  fleetcom · foreground"),
+            (&[], "", 22, "  fleetcom"),
+            (&[], "", 9, "  fleetc…"),
+            // A long list under `--foreground`
+            (&active, "12/40", 66, "  fleetcom   ✻ 40      by state · foreground · 12/40"),
+            (&active, "12/40", 51, "  ✻ 40      by state · foreground · 12/40"),
+            (&active, "12/40", 40, "  ✻ 40 · foreground · 12/40"),
+            (&active, "12/40", 26, "  ✻ 40 · foreground"),
+            (&active, "12/40", 18, "  ✻ 40"),
+        ];
+        for (views, position, cols, want) in cases {
+            let position = (!position.is_empty()).then(|| position.to_string());
+            let runs = header_runs(views, GroupMode::State, true, position, cols);
+            let line: String = runs.into_iter().map(|(text, _)| text).collect();
+            assert_eq!(line, want, "cols {cols}");
+        }
+    }
+
+    /// Draw the design's fleet at its widths and read the intensity of each cell:
+    /// dim for the inactive modes and the dots of the strip, bold for the rest.
+    #[test]
+    fn drawn_header_keeps_the_active_mode_bold_at_every_width() {
+        use alacritty_terminal::{index::Line, term::cell::Flags};
+
+        let mut app = App::new_foreground(24, 88);
+        app.daemon_backed = true;
+        app.group_mode = GroupMode::Custom;
+        app.views = mixed_fleet();
+        let mut tasks = app.list_rows().into_iter().filter_map(|row| match row {
+            Row::Task(i) => Some(app.views[i].id),
+            Row::Section(_) => None,
+        });
+        app.selected_id = tasks.nth(11);
+
+        let whole = "\x1b[1m  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by \x1b[0m\
+            \x1b[2mstate\x1b[0m\x1b[2m · \x1b[0m\x1b[2mdir\x1b[0m\x1b[2m · \x1b[0m\
+            \x1b[1mcustom\x1b[0m\x1b[1m · 12/44\x1b[0m";
+        #[rustfmt::skip]
+        let cases = [
+            (120, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by custom · 12/44", "state · dir · "),
+            (88, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by custom · 12/44", "state · dir · "),
+            (80, "  fleetcom   ● 2  ✻ 2  ∙ 26  ✗ 1 · 13 stopped   ↑ 1      by custom · 12/44", ""),
+            (60, "  ● 2  ✻ 2  ∙ 26  ✗ 1   ↑ 1      by custom · 12/44", ""),
+        ];
+        for (cols, want_bold, want_dim) in cases {
+            app.cols = cols;
+            app.last_frame.clear();
+            let mut out = Vec::new();
+            render(&mut out, &mut app).unwrap();
+            if cols >= 88 {
+                // The same bytes as when we cut the header from the right.
+                let blank = " ".repeat(usize::from(cols) - 88);
+                let row = format!("\x1b[1;1H{whole}{blank}\x1b[2;1H");
+                let frame = String::from_utf8(out.clone()).unwrap();
+                assert!(frame.contains(&row), "cols {cols}: {frame:?}");
+            }
+            let term = crate::testutil::parse_term(&out, 24, cols.into());
+            let (mut bold, mut dim, mut plain) = (String::new(), String::new(), String::new());
+            for cell in &term.grid()[Line(0)] {
+                match cell.flags & (Flags::BOLD | Flags::DIM) {
+                    Flags::BOLD => bold.push(cell.c),
+                    Flags::DIM => dim.push(cell.c),
+                    flags => {
+                        assert!(flags.is_empty(), "cols {cols}: Bold and Dim stacked");
+                        plain.push(cell.c);
+                    }
+                }
+            }
+            assert_eq!(bold, want_bold, "cols {cols}");
+            assert_eq!(dim, want_dim, "cols {cols}");
+            assert_eq!(plain.trim(), "", "cols {cols}");
+        }
+
+        // Call out the mode without a daemon.
+        app.daemon_backed = false;
+        app.cols = 120;
+        app.last_frame.clear();
+        let mut out = Vec::new();
+        render(&mut out, &mut app).unwrap();
+        let frame = String::from_utf8(out).unwrap();
+        assert!(frame.contains("\x1b[1m · foreground · 12/44\x1b[0m"));
     }
 
     /// Insert the upgrade notice between the keys and `preview:`, in the plain and
@@ -1929,18 +2285,71 @@ mod tests {
             upgrade: Some("upgrade available".into()),
             ..plain.clone()
         };
-        let keys = "space/esc close · enter attach";
         assert_eq!(
-            peek_footer(keys, &plain),
+            peek_footer(false, &plain, 80),
             " space/esc close · enter attach · preview: floor "
         );
         assert_eq!(
-            peek_footer(keys, &stale),
+            peek_footer(false, &stale, 80),
             " space/esc close · enter attach · upgrade available · preview: floor "
         );
         assert_eq!(
-            peek_footer(JUMP_HINT, &stale),
+            peek_footer(true, &stale, 80),
             format!(" {JUMP_HINT} · upgrade available · preview: floor ")
+        );
+    }
+
+    /// An upgradable task whose preview has a long source.
+    fn anchored_view() -> TaskView {
+        TaskView {
+            upgrade: Some("upgrade available".into()),
+            preview: Preview {
+                source: PreviewSource::Anchor,
+                rule: Some("codex:approval-menu"),
+                ..Preview::floor(String::new())
+            },
+            ..view(None)
+        }
+    }
+
+    /// Drop the preview source first and the way out last.
+    #[test]
+    fn peek_footer_drops_elements_by_priority() {
+        let v = anchored_view();
+        #[rustfmt::skip]
+        let cases = [
+            (false, 90, " space/esc close · enter attach · upgrade available · preview: anchor/codex:approval-menu "),
+            (false, 86, " space/esc close · enter attach · upgrade available "),
+            (false, 56, " space/esc close · enter attach · upgrade available "),
+            (false, 51, " space/esc close · upgrade available "),
+            (false, 36, " space/esc close "),
+            (false, 16, " space/esc clo… "),
+            (true, 86, " 1–9, 0 jump · esc cancel · upgrade available · preview: anchor/codex:approval-menu "),
+            (true, 56, " 1–9, 0 jump · esc cancel · upgrade available "),
+            (true, 45, " 1–9, 0 jump · esc cancel "),
+        ];
+        for (armed, room, want) in cases {
+            assert_eq!(peek_footer(armed, &v, room), want, "room {room}");
+        }
+
+        let upgrade: (&str, &[&str]) = (" · ", &["upgrade available"]);
+        let preview: (&str, &[&str]) = (" · ", &["preview: anchor/codex:approval-menu"]);
+        check_bar(
+            cases[0].2,
+            &[
+                ("", &["space/esc close"]),
+                (" · ", &["enter attach"]),
+                upgrade,
+                preview,
+            ],
+            0,
+            |room| peek_footer(false, &v, room),
+        );
+        check_bar(
+            cases[6].2,
+            &[("", &["1–9, 0 jump · esc cancel"]), upgrade, preview],
+            0,
+            |room| peek_footer(true, &v, room),
         );
     }
 
@@ -1990,27 +2399,41 @@ mod tests {
         }
     }
 
-    /// On an 80-column terminal, fit the Peek footer and upgrade notice
-    /// inside the 60-column box.
+    /// Draw whole elements of the Peek footer inside the border, at every width
+    /// that holds the box. A cut would mean that the footer was fitted to more
+    /// room than the border leaves it.
     #[test]
-    fn peek_footer_is_clipped_before_the_corner() {
+    fn peek_footer_drops_whole_elements_before_the_corner() {
         let mut app = App::new_foreground(24, 80);
         app.mode = Mode::Peek;
         app.selected_id = Some(1);
-        app.views = vec![TaskView {
-            upgrade: Some("upgrade available".into()),
-            ..view(None)
-        }];
-        let mut out = Vec::new();
-        render(&mut out, &mut app).unwrap();
-        let mut screen = Emulator::new(24, 80, 0);
-        screen.process(&out);
-        let grid = screen.contents();
-        let bottom = grid.lines().find(|l| l.contains('└')).unwrap();
+        app.views = vec![anchored_view()];
+        let mut bottom = |cols| {
+            app.cols = cols;
+            app.last_frame.clear();
+            let mut out = Vec::new();
+            render(&mut out, &mut app).unwrap();
+            let mut screen = Emulator::new(24, cols, 0);
+            screen.process(&out);
+            let grid = screen.contents();
+            let bottom = grid.lines().find(|l| l.contains('└')).unwrap();
+            bottom.trim_start().to_string()
+        };
         assert_eq!(
-            bottom.trim_start(),
-            "└─ space/esc close · enter attach · upgrade available · p…─┘"
+            bottom(80),
+            "└─ space/esc close · enter attach · upgrade available ─────┘"
         );
+        // The box is 94 columns wide and leaves 90, the width of the whole footer.
+        assert_eq!(
+            bottom(126),
+            "└─ space/esc close · enter attach · upgrade available · preview: anchor/codex:approval-menu ─┘"
+        );
+        for cols in 24..=200 {
+            let bottom = bottom(cols);
+            assert!(!bottom.contains('…'), "cols {cols}: {bottom:?}");
+            assert!(bottom.starts_with("└─ space/esc close "), "{bottom:?}");
+            assert!(bottom.ends_with("─┘"), "{bottom:?}");
+        }
     }
 
     /// Compose the peek footer's provenance label from source, rule, and frozen state.
@@ -2339,13 +2762,55 @@ mod tests {
     #[test]
     fn dashboard_hint_names_the_chord_only_for_a_flagship() {
         let base = "  ↑↓ select · enter attach · space peek · ? guide";
-        assert_eq!(dashboard_hint(None), base);
+        assert_eq!(dashboard_hint(None, 80), base);
         assert_eq!(
-            dashboard_hint(Some(Target::Flagship(3))),
+            dashboard_hint(Some(Target::Flagship(3)), 80),
             format!("{base} · Ctrl-] flagship")
         );
-        assert_eq!(dashboard_hint(Some(Target::Dashboard)), base);
-        assert_eq!(dashboard_hint(Some(Target::Task(3))), base);
+        assert_eq!(dashboard_hint(Some(Target::Dashboard), 80), base);
+        assert_eq!(dashboard_hint(Some(Target::Task(3)), 80), base);
+    }
+
+    /// Drop the dashboard hints by priority and keep the way to the guide.
+    #[test]
+    fn dashboard_hint_drops_elements_by_priority() {
+        let flagship = Some(Target::Flagship(3));
+        let cases = [
+            (
+                67,
+                "  ↑↓ select · enter attach · space peek · ? guide · Ctrl-] flagship",
+            ),
+            (66, "  ↑↓ select · enter attach · space peek · ? guide"),
+            (48, "  enter attach · space peek · ? guide"),
+            (36, "  enter attach · ? guide"),
+            (23, "  ? guide"),
+            (8, "  ? gui…"),
+        ];
+        for (cols, want) in cases {
+            assert_eq!(dashboard_hint(flagship, cols), want, "cols {cols}");
+        }
+
+        let parts: [(&str, &[&str]); 5] = [
+            ("", &["↑↓ select"]),
+            (" · ", &["enter attach"]),
+            (" · ", &["space peek"]),
+            (" · ", &["? guide"]),
+            (" · ", &["Ctrl-] flagship"]),
+        ];
+        check_bar(cases[0].1, &parts, 3, |cols| dashboard_hint(flagship, cols));
+        check_bar(cases[1].1, &parts[..4], 3, |cols| {
+            dashboard_hint(None, cols)
+        });
+
+        // Fit the drawn footer to the terminal.
+        let mut app = App::new_foreground(24, 60);
+        app.views = vec![TaskView {
+            flagship: true,
+            ..view(None)
+        }];
+        let mut out = Vec::new();
+        render(&mut out, &mut app).unwrap();
+        assert_eq!(painted_lines(&out).last().unwrap().trim_end(), cases[1].1);
     }
 
     /// Place marks at the left of the indent, tag before flag; preserve other cells.
@@ -2441,22 +2906,23 @@ mod tests {
         assert_eq!(transient_line(None, None), None);
     }
 
-    /// The strip's plain text is fixed; exactly the active mode's label is
-    /// bold, every other strip run (labels and separators) is dim, and the
-    /// prefix/suffix keep the header's bold.
+    /// Exactly the active mode's label is bold in the strip, every other strip run
+    /// (labels and separators) is dim, and the text on both sides stays bold. The
+    /// shorter strip is the active mode, in bold.
     #[test]
     fn header_strip_bolds_only_the_active_mode() {
         for active in [GroupMode::State, GroupMode::Dir, GroupMode::Custom] {
-            let segs = header_segments("by ", active, " · tail");
-            let plain: String = segs.iter().map(|(t, _)| t.as_str()).collect();
-            assert_eq!(plain, "by state · dir · custom · tail");
-
-            assert_eq!(segs.first().unwrap(), &("by ".to_string(), Attribute::Bold));
+            let mut runs = header_runs(&[], active, true, None, 52);
+            let plain: String = runs.iter().map(|(t, _)| t.as_str()).collect();
             assert_eq!(
-                segs.last().unwrap(),
-                &(" · tail".to_string(), Attribute::Bold)
+                plain,
+                "  fleetcom      by state · dir · custom · foreground"
             );
-            for (text, attr) in &segs[1..segs.len() - 1] {
+            let head = ("  fleetcom      by ".to_string(), Attribute::Bold);
+            let tail = (" · foreground".to_string(), Attribute::Bold);
+            assert_eq!(runs.pop().unwrap(), tail);
+            assert_eq!(runs.remove(0), head);
+            for (text, attr) in &runs {
                 let expect = if text == active.label() {
                     Attribute::Bold
                 } else {
@@ -2464,6 +2930,13 @@ mod tests {
                 };
                 assert_eq!(*attr, expect, "run {text:?} with active {active:?}");
             }
+
+            let mode = (active.label().to_string(), Attribute::Bold);
+            assert_eq!(
+                header_runs(&[], active, true, None, 51),
+                [head, mode, tail],
+                "{active:?}"
+            );
         }
     }
 }
