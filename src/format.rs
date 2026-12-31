@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 /// Coarse relative age, matching the fleet-view idiom: `3s` / `4m` / `2h` / `5d`.
 /// One unit, no decimals. This is a glanceable column, not a stopwatch.
@@ -32,36 +32,62 @@ pub fn bytes(n: usize) -> String {
 
 /// Truncate to at most `max` display columns, appending `…` when cut.
 ///
-/// Control characters become spaces. Width is measured in terminal columns;
-/// characters that cross the cutoff are omitted, so the result may under-fill
-/// but never overflow. Truncation operates on scalar values, so it can split a
+/// Control characters become spaces. Columns are the `str` width of the whole
+/// result, as in [`pad`] and the rows built from it. The result may under-fill but
+/// never overflow. Truncation operates on scalar values, so it can split a
 /// multi-character grapheme.
 pub fn truncate(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    let clean: String = s
+    let mut clean: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     if clean.width() <= max {
         return clean;
     }
-    // Reserve one column for the ellipsis.
-    let budget = max - 1;
-    let mut used = 0;
-    let mut out = String::new();
-    for c in clean.chars() {
-        // Zero-width characters do not consume the budget.
-        let w = c.width().unwrap_or(0);
-        if used + w > budget {
-            break;
+    // Reserve one column for the ellipsis. `…` joins no sequence, so it adds exactly
+    // one column to any prefix.
+    let kept = fitting_prefix(&clean, max - 1).len();
+    clean.truncate(kept);
+    clean.push('…');
+    clean
+}
+
+/// Characters to search past a cut for a longer prefix that fits: the length of the
+/// longest emoji sequence in Unicode's list, a kiss with two skin tones.
+const LOOKAHEAD: usize = 10;
+
+/// Return the longest prefix of `s` at most `budget` columns wide.
+///
+/// Measure each candidate whole. A sequence is not as wide as the sum of its
+/// characters: U+FE0F widens ⚠ from one column to two, and U+FE0E narrows ⌚ from two
+/// to one. A running total is wrong in both directions, and a prefix over budget does
+/// not rule out a longer one that fits.
+///
+/// Limit the number of measurements, because agents control the text and one sequence
+/// can run for thousands of zero-width characters. Within a sequence longer than
+/// `LOOKAHEAD`, the result can be shorter than the longest fit, never wider.
+fn fitting_prefix(s: &str, budget: usize) -> &str {
+    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
+    let fits = |k: usize| s[..ends[k]].width() <= budget;
+    // Bisect to an edge: `fit` characters fit and one more does not. The empty prefix
+    // fits, and `fit` moves only to a prefix measured within budget.
+    let (mut fit, mut over) = (0, ends.len());
+    while over - fit > 1 {
+        let mid = fit.midpoint(over);
+        if fits(mid) {
+            fit = mid;
+        } else {
+            over = mid;
         }
-        used += w;
-        out.push(c);
     }
-    out.push('…');
-    out
+    // A sequence can cross the budget and come back: 👨, U+200D, ⚕, U+FE0F measure 2, 2,
+    // 3, then 2 columns as they are appended. Take the last fit within reach.
+    let far = ends.len().min(fit + 1 + LOOKAHEAD);
+    let end = (fit + 1..far).rev().find(|&k| fits(k)).unwrap_or(fit);
+    &s[..ends[end]]
 }
 
 /// Truncate then right-pad with spaces to exactly `width` display columns.
@@ -167,6 +193,119 @@ mod tests {
         assert_eq!(p.width(), 8);
         // Combining mark: 1 column, so 2 spaces of padding.
         assert_eq!(pad("e\u{0301}", 3), "e\u{0301}  ");
+    }
+
+    /// Sequences whose `str` width differs from the sum of their `char` widths, or
+    /// whose prefixes grow and then shrink. Add a combining mark, a flag, and a tag
+    /// sequence for ordinary zero-width and multi-character input.
+    const SEQUENCES: &[&str] = &[
+        "\u{26A0}\u{FE0F}",  // warning sign, emoji form: 2, sum 1
+        "1\u{FE0F}\u{20E3}", // keycap: 2, sum 1
+        "\u{231A}\u{FE0E}",  // watch, text form: 1, sum 2
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", // family: 2, sum 6
+        "\u{1F44D}\u{1F3FD}", // thumbs-up with skin tone: 2, sum 4
+        "\u{0644}\u{0627}",  // lam + alef: 1, sum 2
+        "\u{1F468}\u{200D}\u{2695}\u{FE0F}", // health worker: prefixes 2, 2, 3, 2
+        "\u{2D31}\u{2D7F}\u{2D31}", // joined Tifinagh: prefixes 1, 2, 1
+        "\u{1F469}\u{1F3FD}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F48B}\u{200D}\u{1F468}\u{1F3FD}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+        "\u{1F1EF}\u{1F1F5}",
+        "\u{1780}\u{17D2}\u{1780}",
+        "e\u{0301}",
+    ];
+
+    /// The longest prefix of `s` within `budget` columns, found by measuring all of them.
+    fn longest_fit(s: &str, budget: usize) -> &str {
+        s.char_indices()
+            .map(|(i, _)| &s[..i])
+            .chain([s])
+            .rfind(|p| p.width() <= budget)
+            .unwrap()
+    }
+
+    /// Every sequence repeated, then every ordered pair mixed with ASCII and CJK.
+    fn awkward_texts() -> Vec<String> {
+        let repeated = SEQUENCES.iter().map(|a| a.repeat(6));
+        let mixed = SEQUENCES.iter().flat_map(|a| {
+            SEQUENCES
+                .iter()
+                .map(move |b| format!("{a}{b}x{b}\u{65E5}{a} 7{b}"))
+        });
+        repeated.chain(mixed).collect()
+    }
+
+    #[test]
+    fn truncate_keeps_the_longest_prefix_that_fits() {
+        for text in awkward_texts() {
+            let full = text.width();
+            for max in 0..=full + 2 {
+                let t = truncate(&text, max);
+                assert!(
+                    t.width() <= max,
+                    "{} columns for a budget of {max}: {text:?} became {t:?}",
+                    t.width()
+                );
+                if full <= max {
+                    assert_eq!(t, text, "text that fits is whole at {max}");
+                } else if max > 0 {
+                    let want = format!("{}…", longest_fit(&text, max - 1));
+                    assert_eq!(t, want, "{text:?} cut to {max}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pad_is_column_exact_for_every_sequence() {
+        for text in awkward_texts() {
+            for width in 0..=text.width() + 2 {
+                let p = pad(&text, width);
+                assert_eq!(p.width(), width, "{text:?} became {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn truncate_measures_sequences_whole() {
+        // Four signs take 8 of the 9 columns left for text, and the bare fifth sign
+        // takes the last. The char widths of all ten sum to 10.
+        let signs = "\u{26A0}\u{FE0F}".repeat(10);
+        let t = truncate(&signs, 10);
+        assert_eq!(t, format!("{}\u{26A0}…", "\u{26A0}\u{FE0F}".repeat(4)));
+        assert_eq!(t.width(), 10);
+        // A family is 2 columns, not the 6 its members sum to.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(
+            truncate(&family.repeat(3), 5),
+            format!("{}…", family.repeat(2))
+        );
+        // The watch alone is over the 1-column budget; its text form is not.
+        assert_eq!(
+            truncate("\u{231A}\u{FE0E}ab", 2),
+            "\u{231A}\u{FE0E}…",
+            "the search ended at the first prefix over budget"
+        );
+    }
+
+    /// Agents control the length of a zero-width run. Remeasuring a prefix per scalar
+    /// takes minutes on these inputs.
+    #[test]
+    fn truncate_handles_long_zero_width_runs() {
+        const RUN: usize = 50_000;
+        let texts = [
+            format!("a{}bc", "\u{0301}".repeat(RUN)),
+            format!("\u{231A}{}bc", "\u{034F}".repeat(RUN)),
+            // One emoji sequence, 2 columns wide, with a 3-column prefix at every sign.
+            format!("\u{1F3F4}{}bc", "\u{200D}\u{2620}\u{FE0F}".repeat(RUN)),
+            // The last consonant joins across the whole run and takes a column back.
+            format!("\u{2D31}\u{2D7F}{}\u{2D31}bc", "\u{034F}".repeat(RUN)),
+        ];
+        for text in texts {
+            for max in 0..=text.width() + 1 {
+                assert!(truncate(&text, max).width() <= max, "budget {max}");
+                assert_eq!(pad(&text, max).width(), max);
+            }
+        }
     }
 
     #[test]

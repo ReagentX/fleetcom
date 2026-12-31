@@ -478,7 +478,8 @@ struct Overlay<'a> {
     label: &'a str,
     /// Body lines; blank for missing rows.
     body: &'a [String],
-    /// Footer written over the bottom border.
+    /// Footer written over the bottom border, truncated to keep a dash on each side.
+    /// Omitted from a box with no column between the dashes.
     footer: &'a str,
 }
 
@@ -511,7 +512,8 @@ fn render_overlay(out: &mut impl Write, app: &App, o: &Overlay) -> io::Result<()
         out,
         MoveTo((x0 + 2) as u16, by),
         SetAttribute(Attribute::Dim),
-        Print(truncate(o.footer, inner_w)),
+        // The footer starts after one dash; leave the matching dash before the corner.
+        Print(truncate(o.footer, inner_w.saturating_sub(2))),
         SetAttribute(Attribute::Reset)
     )
 }
@@ -1217,7 +1219,7 @@ pub fn scroll_window(sel: usize, total: usize, max: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::rows;
+    use crate::{emulator::Emulator, testutil::rows};
 
     #[test]
     fn selection_overlay_spans_rows_and_rounds_wide_glyphs() {
@@ -1531,6 +1533,93 @@ mod tests {
         }
     }
 
+    /// Split a frame into the text painted after each cursor move, without styling.
+    fn painted_lines(frame: &[u8]) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for seq in std::str::from_utf8(frame).unwrap().split("\x1b[").skip(1) {
+            let end = seq.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+            let (command, text) = seq[end..].split_at(1);
+            if command == "H" {
+                lines.push(String::new());
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push_str(text);
+            }
+        }
+        lines.retain(|l| !l.is_empty());
+        lines
+    }
+
+    /// Paint a cut title and a cut preview with an emoji-form sign in the selected, plain,
+    /// and marker rows. Keep every painted line at the terminal width and every age whole.
+    #[test]
+    fn dashboard_rows_keep_the_age_beside_cut_emoji() {
+        let sign = "\u{26A0}\u{FE0F}";
+        let long_title = format!("{sign} deploy the staging cluster and wait");
+        let long_preview = format!("{sign} 3 warnings {}", "while compiling ".repeat(8));
+        let mut app = App::new_foreground(12, 80);
+        app.selected_id = Some(1);
+        for (title, preview) in [
+            (long_title.as_str(), "ok"),
+            ("deploy", long_preview.as_str()),
+            (&long_title, &long_preview),
+        ] {
+            app.views = (1..=3)
+                .map(|id| {
+                    let mut v = timed_view(Lifecycle::Active, None, None);
+                    v.id = id;
+                    v.name = Some(title.to_string());
+                    v.preview = Preview::floor(preview.to_string());
+                    if id == 3 {
+                        v.preview.source = PreviewSource::Marker;
+                    }
+                    v
+                })
+                .collect();
+            app.last_frame.clear();
+            let mut out = Vec::new();
+            render(&mut out, &mut app).unwrap();
+            let lines = painted_lines(&out);
+            for line in &lines {
+                assert_eq!(line.width(), 80, "{line:?}");
+            }
+            let ages = lines.iter().filter(|l| l.ends_with(" 2h")).count();
+            assert_eq!(ages, 3, "an age was pushed out: {lines:#?}");
+        }
+    }
+
+    /// Fill exactly `cols` columns down to a 1-column terminal, whatever the title and
+    /// preview hold, and keep the age whole once every cell has room.
+    #[test]
+    fn dim_preview_row_is_column_exact_at_narrow_widths() {
+        let texts = [
+            "\u{26A0}\u{FE0F}",                            // 2 columns, char sum 1
+            "1\u{FE0F}\u{20E3}",                           // 2 columns, char sum 1
+            "\u{231A}\u{FE0E}",                            // 1 column, char sum 2
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", // 2 columns, char sum 6
+            "日",
+            "a",
+        ]
+        .map(|s| s.repeat(40));
+        for cols in 1..=40usize {
+            for title in &texts {
+                for preview in &texts {
+                    let mut v = timed_view(Lifecycle::Active, None, None);
+                    v.name = Some(title.clone());
+                    v.preview = Preview::floor(preview.clone());
+                    let mut out = Vec::new();
+                    dim_preview_row(&mut out, 0, &v, None, cols).unwrap();
+                    let row = painted_lines(&out).concat();
+                    assert_eq!(row.width(), cols, "cols {cols}: {row:?}");
+                    // marks, glyph, three separators, and the two-column age
+                    if cols >= title_width(cols) + 8 {
+                        assert!(row.ends_with(" 2h"), "cols {cols}: {row:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Row-cell display widths depend on `cols`, not their contents.
     #[test]
     fn task_row_cells_hold_their_column_budgets() {
@@ -1809,6 +1898,63 @@ mod tests {
         // Overlong labels truncate inside the border rather than widening it.
         let b = top_border(&"長".repeat(40), 40);
         assert_eq!(b.width(), 40, "{b:?}");
+    }
+
+    /// Render `o` on a blank `cols`-wide screen and return its bottom row, from the
+    /// left corner on.
+    fn overlay_bottom(o: &Overlay, cols: u16) -> String {
+        const ROWS: u16 = 12;
+        let app = App::new_foreground(ROWS, cols);
+        let mut out = Vec::new();
+        render_overlay(&mut out, &app, o).unwrap();
+        let mut screen = Emulator::new(ROWS, cols, 0);
+        screen.process(&out);
+        let grid = screen.contents();
+        let row = grid.lines().rfind(|l| !l.is_empty()).unwrap();
+        row.trim_start().to_string()
+    }
+
+    /// Keep the corner and one dash on each side of the footer, whatever its length.
+    #[test]
+    fn overlay_footer_stays_inside_the_border() {
+        for bw in 3..=40usize {
+            for footer in ["", " ? esc close ", &"f".repeat(bw), &"長".repeat(40)] {
+                let o = Overlay {
+                    bw,
+                    bh: 5,
+                    label: "guide",
+                    body: &[],
+                    footer,
+                };
+                let bottom = overlay_bottom(&o, 40);
+                assert_eq!(bottom.width(), bw, "bw {bw} {footer:?}: {bottom:?}");
+                assert!(bottom.starts_with("└─"), "bw {bw} {footer:?}: {bottom:?}");
+                assert!(bottom.ends_with("─┘"), "bw {bw} {footer:?}: {bottom:?}");
+            }
+        }
+    }
+
+    /// Clip the peek footer, with its upgrade notice, inside the 60-column box of an
+    /// 80-column terminal.
+    #[test]
+    fn peek_footer_is_clipped_before_the_corner() {
+        let mut app = App::new_foreground(24, 80);
+        app.mode = Mode::Peek;
+        app.selected_id = Some(1);
+        app.views = vec![TaskView {
+            upgrade: Some("upgrade available".into()),
+            ..view(None)
+        }];
+        let mut out = Vec::new();
+        render(&mut out, &mut app).unwrap();
+        let mut screen = Emulator::new(24, 80, 0);
+        screen.process(&out);
+        let grid = screen.contents();
+        let bottom = grid.lines().find(|l| l.contains('└')).unwrap();
+        assert_eq!(
+            bottom.trim_start(),
+            "└─ space/esc close · enter attach · upgrade available · p…─┘"
+        );
     }
 
     /// Compose the peek footer's provenance label from source, rule, and frozen state.
