@@ -19,6 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{App, DirKind, GroupMode, JUMP_HINT, Mode, Row, SessionPage, SpawnPage, Target},
+    bar::{Element, fit},
     editbuf::EditBuffer,
     format::{pad, rel_time, truncate},
     path,
@@ -1112,7 +1113,7 @@ fn render_attached(out: &mut impl Write, app: &App) -> io::Result<()> {
         &title,
         screen.map_or(0, |s| s.scrollback),
         app.notice(),
-        chord.as_deref(),
+        chord,
         cols,
     );
     highlight(
@@ -1148,58 +1149,92 @@ fn selection_overlay<'a>(sel: Option<&Selection>, lines: &'a [String]) -> Vec<(u
         .collect()
 }
 
-/// Build the attached bar's `Ctrl-]` hint, or return `None` without a destination.
-/// For a task destination, use `display_label` and the dashboard title budget
-/// to match the label and truncation in its row.
-fn chord_hint(chord: Option<Target>, views: &[TaskView], cols: usize) -> Option<String> {
-    match chord? {
-        Target::Flagship(_) => Some("Ctrl-] flagship".to_string()),
-        Target::Dashboard => Some("Ctrl-] back to dashboard".to_string()),
+/// Build the forms of the attached bar's `Ctrl-]` hint, longest first. Return
+/// none without a destination. For a task destination, use `display_label` and
+/// the dashboard title budget to match the label and truncation in its row.
+fn chord_hint(chord: Option<Target>, views: &[TaskView], cols: usize) -> Vec<String> {
+    let label = match chord {
+        None => return Vec::new(),
+        Some(Target::Flagship(_)) => return vec!["Ctrl-] flagship".to_string()],
+        Some(Target::Dashboard) => "dashboard".to_string(),
         // For a `Task` destination from `chord_target`, the id is present in `views`.
-        Target::Task(id) => views.iter().find(|v| v.id == id).map(|v| {
-            format!(
-                "Ctrl-] back to {}",
-                truncate(display_label(v), title_width(cols))
-            )
-        }),
-    }
+        Some(Target::Task(id)) => match views.iter().find(|v| v.id == id) {
+            Some(v) => truncate(display_label(v), title_width(cols)),
+            None => return Vec::new(),
+        },
+    };
+    vec![format!("Ctrl-] back to {label}"), "Ctrl-] back".to_string()]
 }
 
-/// Build the attached or scrollback bar. Show an active notice in place of key
-/// hints; otherwise append `chord` to the hints. Limit the bar to `cols` when
-/// the prefix, separator, and right-hand segment fit within that width.
+/// Elements of the attached and scrollback bars, in display order.
+#[derive(Clone, Copy, PartialEq)]
+enum AttachedPart {
+    Tag,
+    Title,
+    Live,
+    Move,
+    Background,
+    Chord,
+    Notice,
+}
+
+/// Build the attached or scrollback bar within `cols` columns. Shorten the title
+/// first, then drop whole elements in the order below. Pass the forms of the
+/// `Ctrl-]` hint in `chord`.
 ///
-/// Reserve space for the right-hand segment before truncating the title, so
-/// users can read the hints even with a long agent command line. If no space
-/// remains, omit the title and truncate to `cols` with `pad` at the call site.
+/// Draw a notice after the hints: with room for both, nothing moves when it
+/// appears or expires. Drop everything else before cutting it, because it is up
+/// for only a few seconds.
 fn attached_bar(
     title: &str,
     scrollback: usize,
     notice: Option<&str>,
-    chord: Option<&str>,
+    chord: Vec<String>,
     cols: usize,
 ) -> String {
-    const SEP: &str = "    ";
-    let prefix = match scrollback {
-        0 => "  [attached] ".to_string(),
-        n => format!("  [scroll ↑{n}] "),
+    use AttachedPart::{Background, Chord, Live, Move, Notice, Tag, Title};
+    const GAP: &str = "    ";
+    const DOT: &str = " · ";
+    let scrolled = scrollback > 0;
+    let tag = if scrolled {
+        format!("[scroll ↑{scrollback}]")
+    } else {
+        "[attached]".to_string()
     };
-    let right = match notice {
-        Some(msg) => msg.to_string(),
-        None => {
-            let mut hints = match scrollback {
-                0 => "Ctrl-\\ background".to_string(),
-                _ => "Esc live · PgUp/PgDn move · Ctrl-\\ background".to_string(),
-            };
-            if let Some(c) = chord {
-                hints.push_str(" · ");
-                hints.push_str(c);
-            }
-            hints
-        }
+    let in_scrollback = |hint: &str| scrolled.then(|| hint.to_string()).into_iter().collect();
+    let elements = [
+        (Tag, "", vec![tag]),
+        (Title, " ", vec![title.to_string()]),
+        (Live, GAP, in_scrollback("Esc live")),
+        (Move, DOT, in_scrollback("PgUp/PgDn move")),
+        (
+            Background,
+            if scrolled { DOT } else { GAP },
+            vec!["Ctrl-\\ background".to_string()],
+        ),
+        (Chord, DOT, chord),
+        (
+            Notice,
+            GAP,
+            notice.map(str::to_string).into_iter().collect(),
+        ),
+    ]
+    .map(|(key, sep, forms)| Element { key, sep, forms });
+    // Name `Chord` twice: once for its short form, once to drop it.
+    let shed: &[AttachedPart] = match (notice, scrolled) {
+        (Some(_), _) => &[Chord, Chord, Move, Background, Live, Title, Tag],
+        (None, false) => &[Chord, Chord, Background, Title],
+        // Leaving scrollback is the usual next step, so `Live` goes last.
+        (None, true) => &[Chord, Chord, Move, Title, Background, Live],
     };
-    let room = cols.saturating_sub(prefix.width() + SEP.width() + right.width());
-    format!("{prefix}{}{SEP}{right}", truncate(title, room))
+    // Keep the margin at every width: the first element starts in the same
+    // column whichever one it is.
+    let margin = cols.min(2);
+    let mut bar = " ".repeat(margin);
+    for (_, text) in fit(elements.into(), shed, Some(Title), cols - margin) {
+        bar.push_str(&text);
+    }
+    bar
 }
 
 /// Visible `(start, count)` window that includes the selected list item.
@@ -2002,25 +2037,31 @@ mod tests {
         );
     }
 
-    /// Replace key hints with an active notice in both bars.
+    /// The `Ctrl-]` hint for a flagship, which has a single form.
+    fn flagship() -> Vec<String> {
+        chord_hint(Some(Target::Flagship(2)), &[], 80)
+    }
+
+    /// Keep the hints in place and add an active notice after them. When both do
+    /// not fit, drop hints until the notice is whole.
     #[test]
-    fn attached_bar_swaps_the_hint_for_an_active_notice() {
-        let chord = Some("Ctrl-] flagship");
+    fn attached_bar_adds_the_notice_after_the_hints() {
+        let copied = Some("copied 5 chars");
         assert_eq!(
-            attached_bar("cargo test", 0, None, None, 80),
+            attached_bar("cargo test", 0, None, Vec::new(), 80),
             "  [attached] cargo test    Ctrl-\\ background"
         );
         assert_eq!(
-            attached_bar("cargo test", 0, Some("copied 5 chars"), chord, 80),
-            "  [attached] cargo test    copied 5 chars"
+            attached_bar("cargo test", 0, copied, flagship(), 80),
+            "  [attached] cargo test    Ctrl-\\ background · Ctrl-] flagship    copied 5 chars"
         );
         assert_eq!(
-            attached_bar("cargo test", 3, None, None, 80),
+            attached_bar("cargo test", 3, None, Vec::new(), 80),
             "  [scroll ↑3] cargo test    Esc live · PgUp/PgDn move · Ctrl-\\ background"
         );
         assert_eq!(
-            attached_bar("cargo test", 3, Some("copied 5 chars"), chord, 80),
-            "  [scroll ↑3] cargo test    copied 5 chars"
+            attached_bar("cargo test", 3, copied, flagship(), 80),
+            "  [scroll ↑3] cargo test    Esc live · Ctrl-\\ background    copied 5 chars"
         );
     }
 
@@ -2040,14 +2081,14 @@ mod tests {
         ];
         for (target, want) in cases {
             let chord = chord_hint(target, &views, 120);
-            assert_eq!(chord.as_deref(), want, "{target:?}");
+            assert_eq!(chord.first().map(String::as_str), want, "{target:?}");
             let tail = want.map_or(String::new(), |c| format!(" · {c}"));
             assert_eq!(
-                attached_bar("cargo test", 0, None, chord.as_deref(), 120),
+                attached_bar("cargo test", 0, None, chord.clone(), 120),
                 format!("  [attached] cargo test    Ctrl-\\ background{tail}")
             );
             assert_eq!(
-                attached_bar("cargo test", 3, None, chord.as_deref(), 120),
+                attached_bar("cargo test", 3, None, chord, 120),
                 format!(
                     "  [scroll ↑3] cargo test    Esc live · PgUp/PgDn move · Ctrl-\\ background{tail}"
                 )
@@ -2065,7 +2106,7 @@ mod tests {
         };
         // 26 columns at 80 wide; cols / 3 below 78.
         for (cols, budget) in [(80usize, 26usize), (60, 20)] {
-            let hint = chord_hint(Some(Target::Task(7)), std::slice::from_ref(&v), cols).unwrap();
+            let hint = &chord_hint(Some(Target::Task(7)), std::slice::from_ref(&v), cols)[0];
             let label = hint.strip_prefix("Ctrl-] back to ").unwrap();
             assert_eq!(label.width(), budget, "cols {cols}: {hint:?}");
             assert!(label.ends_with('…'), "{hint:?}");
@@ -2076,7 +2117,7 @@ mod tests {
         }
         // Use the command for an unnamed task, consistent with `display_label`.
         let hint = chord_hint(Some(Target::Task(1)), &[view(None)], 80);
-        assert_eq!(hint.as_deref(), Some("Ctrl-] back to cargo test"));
+        assert_eq!(hint, ["Ctrl-] back to cargo test", "Ctrl-] back"]);
     }
 
     /// Truncate a long title to keep the hints visible within exactly `cols` columns.
@@ -2089,7 +2130,7 @@ mod tests {
         // Allow 83 columns for the scrollback hints and chord before the title;
         // use a wider terminal for that case.
         for (scrollback, cols) in [(0, 80), (0, 100), (3, 100)] {
-            let bar = attached_bar(&title, scrollback, None, Some("Ctrl-] flagship"), cols);
+            let bar = attached_bar(&title, scrollback, None, flagship(), cols);
             assert!(
                 bar.ends_with("Ctrl-\\ background · Ctrl-] flagship"),
                 "{bar:?}"
@@ -2100,17 +2141,195 @@ mod tests {
         }
     }
 
-    /// Omit the title when the hints exceed the available width, then truncate
-    /// to `cols` with `pad` without panicking.
+    /// A title over the 12-column floor, as used in the expected bars below.
+    const API: &str = "api server · claude --model opus";
+    const COPIED: &str = "copied 5 chars";
+    const PASTE: &str = "paste dropped: 8.1 MiB exceeds the 8 MiB limit";
+
+    /// Build the `Ctrl-]` hint for `target`, where task 7 is `web client` and
+    /// task 8 has a wide name over the label budget.
+    fn chord_for(target: Option<Target>, cols: usize) -> Vec<String> {
+        let named = |id, name| TaskView {
+            id,
+            ..view(Some(name))
+        };
+        let views = [
+            named(7, "web client"),
+            named(8, "日本語の長いタスク名がここに続いています"),
+        ];
+        chord_hint(target, &views, cols)
+    }
+
+    /// Check the bar at the widths where an element goes, by priority.
     #[test]
-    fn attached_bar_degrades_at_narrow_widths() {
-        let chord = Some("Ctrl-] back to dashboard");
-        for cols in 0..=40usize {
-            for scrollback in [0, 3] {
-                let bar = attached_bar("cargo test", scrollback, None, chord, cols);
-                assert_eq!(pad(&bar, cols).width(), cols, "cols {cols}: {bar:?}");
-                if bar.width() > cols {
-                    assert!(!bar.contains("cargo"), "title kept at {cols}: {bar:?}");
+    fn attached_bar_drops_elements_by_priority() {
+        let flagship = Some(Target::Flagship(2));
+        let client = Some(Target::Task(7));
+        #[rustfmt::skip]
+        let cases = [
+            // Live, with a flagship to go to
+            (80, 0, flagship, None, "  [attached] api server · claude --model…    Ctrl-\\ background · Ctrl-] flagship"),
+            (60, 0, flagship, None, "  [attached] api server · claude --mod…    Ctrl-\\ background"),
+            (44, 0, flagship, None, "  [attached] api server · claude --model op…"),
+            // Live, with a task to go back to
+            (80, 0, client, None, "  [attached] api server · clau…    Ctrl-\\ background · Ctrl-] back to web client"),
+            (70, 0, client, None, "  [attached] api server · claude -…    Ctrl-\\ background · Ctrl-] back"),
+            (60, 0, client, None, "  [attached] api server …    Ctrl-\\ background · Ctrl-] back"),
+            // Scrolled back
+            (120, 128, flagship, None, "  [scroll ↑128] api server · claude --model opus    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] flagship"),
+            (80, 128, flagship, None, "  [scroll ↑128] api server · c…    Esc live · PgUp/PgDn move · Ctrl-\\ background"),
+            (60, 128, flagship, None, "  [scroll ↑128] api server …    Esc live · Ctrl-\\ background"),
+            // The `Ctrl-]` hint takes both its steps before the next hint goes.
+            (91, 128, client, None, "  [scroll ↑128] api server …    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] back"),
+            (90, 128, client, None, "  [scroll ↑128] api server · claude --mo…    Esc live · PgUp/PgDn move · Ctrl-\\ background"),
+            (108, 128, client, Some(COPIED), "  [scroll ↑128] api server · claude --mo…    Esc live · PgUp/PgDn move · Ctrl-\\ background    copied 5 chars"),
+            // 47 columns hold both hints, 46 only the way back to live output.
+            (47, 128, flagship, None, "  [scroll ↑128]    Esc live · Ctrl-\\ background"),
+            (46, 128, flagship, None, "  [scroll ↑128]    Esc live"),
+            // A refused paste
+            (120, 0, flagship, Some(PASTE), "  [attached] api server · clau…    Ctrl-\\ background · Ctrl-] flagship    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+            (80, 0, flagship, Some(PASTE), "  [attached] api server · cla…    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+            (60, 0, flagship, Some(PASTE), "  paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+            // With a short notice, the hints go in the same order as without one.
+            (80, 0, client, Some(COPIED), "  [attached] api server · …    Ctrl-\\ background · Ctrl-] back    copied 5 chars"),
+            (100, 128, flagship, Some(COPIED), "  [scroll ↑128] api server · cla…    Esc live · PgUp/PgDn move · Ctrl-\\ background    copied 5 chars"),
+            (60, 128, flagship, Some(COPIED), "  [scroll ↑128] api server · …    Esc live    copied 5 chars"),
+            // Scrolled back, all the hints go before the title does.
+            (80, 128, flagship, Some(PASTE), "  [scroll ↑128] api server · …    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+            // The notice is cut only when alone.
+            (48, 0, flagship, Some(PASTE), "  paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+            (40, 0, flagship, Some(PASTE), "  paste dropped: 8.1 MiB exceeds the 8 …"),
+        ];
+        for (cols, scrollback, target, notice, want) in cases {
+            let got = attached_bar(API, scrollback, notice, chord_for(target, cols), cols);
+            assert_eq!(got, want, "cols {cols}");
+        }
+    }
+
+    /// Leave a bar that fits whole as it was when we cut it from the right.
+    #[test]
+    fn attached_bar_that_fits_whole_is_unchanged() {
+        const EMOJI: &str = "\u{26A0}\u{FE0F} deploy";
+        #[rustfmt::skip]
+        let cases = [
+            (API, 0, None, "  [attached] api server · claude --model opus    Ctrl-\\ background"),
+            (API, 0, Some(Target::Flagship(2)), "  [attached] api server · claude --model opus    Ctrl-\\ background · Ctrl-] flagship"),
+            (API, 0, Some(Target::Task(7)), "  [attached] api server · claude --model opus    Ctrl-\\ background · Ctrl-] back to web client"),
+            (API, 0, Some(Target::Dashboard), "  [attached] api server · claude --model opus    Ctrl-\\ background · Ctrl-] back to dashboard"),
+            (API, 128, None, "  [scroll ↑128] api server · claude --model opus    Esc live · PgUp/PgDn move · Ctrl-\\ background"),
+            (API, 128, Some(Target::Flagship(2)), "  [scroll ↑128] api server · claude --model opus    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] flagship"),
+            (API, 128, Some(Target::Task(7)), "  [scroll ↑128] api server · claude --model opus    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] back to web client"),
+            (API, 128, Some(Target::Dashboard), "  [scroll ↑128] api server · claude --model opus    Esc live · PgUp/PgDn move · Ctrl-\\ background · Ctrl-] back to dashboard"),
+            ("top", 0, None, "  [attached] top    Ctrl-\\ background"),
+            (EMOJI, 0, None, "  [attached] \u{26A0}\u{FE0F} deploy    Ctrl-\\ background"),
+            ("進捗を見る", 0, None, "  [attached] 進捗を見る    Ctrl-\\ background"),
+        ];
+        for (title, scrollback, target, old) in cases {
+            for cols in old.width()..=200 {
+                let got = attached_bar(title, scrollback, None, chord_for(target, cols), cols);
+                assert_eq!(got, old, "cols {cols}");
+            }
+        }
+    }
+
+    /// Cut a title at display columns, not characters.
+    #[test]
+    fn attached_bar_cuts_wide_titles_within_their_columns() {
+        let cjk = "日本語のビルド · 進捗を見る --watch";
+        for (cols, want) in [
+            (80, "日本語のビルド · 進捗を見る…"),
+            // る needs two columns and one is left: the bar ends a column short.
+            (79, "日本語のビルド · 進捗を見…"),
+            (78, "日本語のビルド · 進捗を見…"),
+        ] {
+            let bar = attached_bar(cjk, 0, None, flagship(), cols);
+            let want = format!("  [attached] {want}    Ctrl-\\ background · Ctrl-] flagship");
+            assert_eq!(bar, want, "cols {cols}");
+        }
+        // The sign takes two columns: 12 are left for the title.
+        let sign = "\u{26A0}\u{FE0F} deploy the staging cluster";
+        assert_eq!(
+            attached_bar(sign, 0, None, flagship(), 64),
+            "  [attached] \u{26A0}\u{FE0F} deploy t…    Ctrl-\\ background · Ctrl-] flagship"
+        );
+    }
+
+    /// List the hints drawn in `bar`. Fail when a hint or the notice is partial,
+    /// or when the tag is cut, while anything else is still drawn.
+    fn whole_hints(bar: &str, tag: &str, notice: Option<&str>, chord: &[String]) -> Vec<String> {
+        // No title used here holds four spaces in a row.
+        let mut parts: Vec<&str> = bar.trim_start().split("    ").collect();
+        let alone = notice.unwrap_or(tag);
+        if parts.len() == 1 && !parts[0].starts_with(alone) {
+            let kept = parts[0].trim_end_matches('…');
+            assert!(alone.starts_with(kept), "wrong element left: {bar:?}");
+            return Vec::new();
+        }
+        if notice.is_some() {
+            assert_eq!(parts.pop(), notice, "notice cut with room to shed: {bar:?}");
+            if parts.is_empty() {
+                return Vec::new();
+            }
+        }
+        assert!(parts[0].starts_with(tag), "tag cut or lost: {bar:?}");
+        assert!(parts.len() <= 2, "{bar:?}");
+        let hints: Vec<String> = parts
+            .get(1)
+            .map_or_else(Vec::new, |h| h.split(" · ").map(str::to_string).collect());
+        for hint in &hints {
+            assert!(
+                ["Esc live", "PgUp/PgDn move", "Ctrl-\\ background"].contains(&hint.as_str())
+                    || chord.contains(hint),
+                "partial hint {hint:?}: {bar:?}"
+            );
+        }
+        hints
+    }
+
+    /// At every width, stay inside the terminal and draw hints whole. As the
+    /// terminal widens, never lose a hint or return to its shorter form.
+    #[test]
+    fn attached_bar_gains_hints_and_never_loses_one_as_it_widens() {
+        let titles = [
+            "top",
+            API,
+            "日本語のビルド · 進捗を見る --watch",
+            "\u{26A0}\u{FE0F} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} 1\u{FE0F}\u{20E3} deploy --all",
+        ];
+        let targets = [
+            None,
+            Some(Target::Flagship(2)),
+            Some(Target::Task(7)),
+            Some(Target::Task(8)),
+            Some(Target::Dashboard),
+        ];
+        for title in titles {
+            for (scrollback, tag) in [(0, "[attached]"), (128, "[scroll ↑128]")] {
+                for target in targets {
+                    for notice in [None, Some(COPIED), Some(PASTE)] {
+                        let mut before = [0; 4];
+                        for cols in 0..=200 {
+                            let chord = chord_for(target, cols);
+                            let bar = attached_bar(title, scrollback, notice, chord.clone(), cols);
+                            let case = format!("cols {cols}: {bar:?}");
+                            assert!(bar.width() <= cols, "{case}");
+                            let hints = whole_hints(&bar, tag, notice, &chord);
+                            // Rank each hint: 0 when absent, higher for a longer form.
+                            let rank = |start: &str| {
+                                let hint = hints.iter().find(|h| h.starts_with(start));
+                                hint.map_or(0, |h| h.chars().count().min("Ctrl-] back to".len()))
+                            };
+                            let now = ["Esc", "PgUp", "Ctrl-\\", "Ctrl-]"].map(rank);
+                            for (now, before) in now.iter().zip(before) {
+                                assert!(*now >= before, "hint lost or shortened at {case}");
+                            }
+                            before = now;
+                        }
+                        // Every hint is up on a wide terminal.
+                        let scrolled = scrollback > 0;
+                        let want = [scrolled, scrolled, true, target.is_some()];
+                        assert_eq!(before.map(|rank| rank > 0), want, "{title:?} {target:?}");
+                    }
                 }
             }
         }

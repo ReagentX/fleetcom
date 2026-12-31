@@ -2189,6 +2189,45 @@ fn oversized_paste_is_refused_in_the_attached_bar() {
     );
 }
 
+/// Draw the attached bar on the last row at 80 and 60 columns. Drop the hints
+/// for a long notice and return them when it goes.
+#[test]
+fn attached_bar_is_fitted_to_the_terminal_on_the_last_row() {
+    use crate::{emulator::Emulator, preview::ScreenFacts};
+
+    let mut app = attached_stub(1);
+    let mut task = view(1, crate::testutil::here(), false, None);
+    task.name = Some("api server".to_string());
+    task.command = "claude --model opus".to_string();
+    let mut flagship = view(2, crate::testutil::here(), false, None);
+    flagship.flagship = true;
+    app.views = vec![task, flagship];
+
+    let paste = "paste dropped: 8.1 MiB exceeds the 8 MiB limit";
+    #[rustfmt::skip]
+    let cases = [
+        (80, 0, None, "  [attached] api server · claude --model…    Ctrl-\\ background · Ctrl-] flagship"),
+        (80, 0, Some("copied 5 chars"), "  [attached] api server · claude --model…    Ctrl-\\ background    copied 5 chars"),
+        (80, 0, Some(paste), "  [attached] api server · cla…    paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+        (60, 0, None, "  [attached] api server · claude --mod…    Ctrl-\\ background"),
+        (60, 0, Some(paste), "  paste dropped: 8.1 MiB exceeds the 8 MiB limit"),
+        (80, 128, None, "  [scroll ↑128] api server · c…    Esc live · PgUp/PgDn move · Ctrl-\\ background"),
+        (60, 128, None, "  [scroll ↑128] api server …    Esc live · Ctrl-\\ background"),
+    ];
+    for (cols, scrollback, notice, want) in cases {
+        app.cols = cols;
+        app.focused_screen = Some(ScreenView {
+            scrollback,
+            ..crate::testutil::screen(1)
+        });
+        app.notice = notice.map(|n| (n.to_string(), NoticeLevel::Warning, Instant::now()));
+        let mut screen = Emulator::new(app.rows, cols, 0);
+        screen.process(painted(&mut app).as_bytes());
+        let last = screen.live_rows().pop().unwrap();
+        assert_eq!(last.trim_end(), want, "cols {cols}, notice {notice:?}");
+    }
+}
+
 /// Insert a paste into a text-entry mode as one string with control characters
 /// stripped: a multi-line clipboard must not fake the Enter press that would launch a
 /// half-pasted command.
