@@ -2104,6 +2104,7 @@ fn upgrades(s: &mut Supervisor) -> BTreeMap<u64, Option<String>> {
 /// binary anew when starting a stopped or finished managed task with `r`.
 #[test]
 fn upgrade_marks_only_live_managed_runs_whose_binary_changed() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("upgrade_detect");
     let bin = dir.join("bin");
     install_resident_claude(&bin);
@@ -2137,11 +2138,13 @@ fn upgrade_marks_only_live_managed_runs_whose_binary_changed() {
     want.insert(live, Some(UPGRADE_AVAILABLE.into()));
     assert_eq!(upgrades(&mut s), want, "only the live managed run is stale");
 
-    std::fs::remove_file(bin.join("claude")).unwrap();
+    // Clear the execute bit instead of deleting the file: macOS can kill a freshly started
+    // run whose file is gone. `upgrade_rechecks_the_binary_before_terminating` has details.
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
         upgrades(&mut s),
         none(&all),
-        "with no binary on PATH, nothing is known to be newer"
+        "with no executable on PATH, nothing is known to be newer"
     );
 }
 

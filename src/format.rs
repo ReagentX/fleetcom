@@ -19,14 +19,28 @@ pub fn rel_time(d: Duration) -> String {
     }
 }
 
-/// Format a byte count in whole binary units for compact status notices.
+/// Format a byte count in binary units for compact status notices.
+///
+/// An exact multiple of the unit prints whole. Any other size prints one decimal, rounded
+/// up: a size over a limit must not read as the limit.
 pub fn bytes(n: usize) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{} KiB", n / 1024)
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+    if n < KIB {
+        return format!("{n} B");
+    }
+    let tenths = |unit: usize| n / unit * 10 + (n % unit * 10).div_ceil(unit);
+    // Choose the unit by the rounded value: the last 102 bytes below 1 MiB round to
+    // 1024.0 KiB.
+    let (unit, name) = if tenths(KIB) < 1024 * 10 {
+        (KIB, "KiB")
     } else {
-        format!("{} MiB", n / (1024 * 1024))
+        (MIB, "MiB")
+    };
+    if n.is_multiple_of(unit) {
+        format!("{} {name}", n / unit)
+    } else {
+        format!("{}.{} {name}", tenths(unit) / 10, tenths(unit) % 10)
     }
 }
 
@@ -136,6 +150,54 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+
+    #[test]
+    fn bytes_prints_exact_multiples_whole() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(KIB - 1), "1023 B");
+        assert_eq!(bytes(KIB), "1 KiB");
+        assert_eq!(bytes(64 * KIB), "64 KiB");
+        assert_eq!(bytes(1023 * KIB), "1023 KiB");
+        assert_eq!(bytes(MIB), "1 MiB");
+        assert_eq!(bytes(8 * MIB), "8 MiB");
+        assert_eq!(bytes(1024 * MIB), "1024 MiB");
+    }
+
+    #[test]
+    fn bytes_rounds_other_sizes_up_to_a_tenth() {
+        assert_eq!(bytes(KIB + 1), "1.1 KiB");
+        assert_eq!(bytes(KIB + 102), "1.1 KiB"); // 0.0996 KiB over
+        assert_eq!(bytes(KIB + 103), "1.2 KiB"); // 0.1006 KiB over
+        assert_eq!(bytes(3 * MIB / 2), "1.5 MiB");
+        assert_eq!(bytes(2 * KIB - 1), "2.0 KiB");
+        assert_eq!(bytes(8 * MIB - 1), "8.0 MiB");
+        // The largest input must not overflow the arithmetic.
+        assert!(bytes(usize::MAX).ends_with(".0 MiB"));
+    }
+
+    #[test]
+    fn bytes_over_a_limit_never_reads_as_the_limit() {
+        assert_eq!(bytes(64 * KIB + 1), "64.1 KiB");
+        assert_eq!(bytes(MIB + 1), "1.1 MiB");
+        assert_eq!(bytes(8 * MIB + 1), "8.1 MiB");
+        for limit in [KIB, 64 * KIB, 1023 * KIB, MIB, 8 * MIB] {
+            for over in 1..=KIB {
+                assert_ne!(bytes(limit + over), bytes(limit), "{over} over {limit}");
+            }
+        }
+    }
+
+    /// Rounding up must not print 1024 of a unit that has a larger one.
+    #[test]
+    fn bytes_rolls_over_to_the_next_unit() {
+        // 1023.9 KiB is 1,048,473.6 bytes.
+        assert_eq!(bytes(1_048_473), "1023.9 KiB");
+        assert_eq!(bytes(1_048_474), "1.0 MiB");
+        assert_eq!(bytes(MIB - 1), "1.0 MiB");
+    }
 
     #[test]
     fn truncate_ascii_is_unchanged() {

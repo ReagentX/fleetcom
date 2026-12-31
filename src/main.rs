@@ -302,6 +302,14 @@ fn run() -> io::Result<()> {
     // enabled) is what keeps the reply out of the line discipline. `false` on
     // any error: degrade to plain Enter, never to broken input.
     let kitty = supports_keyboard_enhancement().unwrap_or(false);
+    // Read the size again: the wait for the daemon has no time limit, and a resize
+    // during it is not reported. crossterm installs its SIGWINCH handler when its event
+    // source is first used, by the probe above, so any later resize arrives as an event.
+    if let Ok((new_cols, new_rows)) = size()
+        && (new_cols, new_rows) != (cols, rows)
+    {
+        app.on_resize(new_rows, new_cols);
+    }
     execute!(out, EnterAlternateScreen, Clear(ClearType::All), Hide)?;
     // Keyboard enhancement distinguishes modified Enter; bracketed paste
     // delivers the clipboard as one event. Keyboard flags are screen-specific,
