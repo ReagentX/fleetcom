@@ -1336,7 +1336,9 @@ fn attached_bar(
     // Name `Chord` twice: once for its short form, once to drop it.
     let shed: &[AttachedPart] = match (notice, scrolled) {
         (Some(_), _) => &[Chord, Chord, Move, Background, Live, Title, Tag],
-        (None, false) => &[Chord, Chord, Background, Title],
+        // Usual ways out such as `Ctrl-C` go to the task. Name the one that
+        // works for as long as it fits.
+        (None, false) => &[Chord, Chord, Title, Background],
         // Leaving scrollback is the usual next step, so `Live` goes last.
         (None, true) => &[Chord, Chord, Move, Title, Background, Live],
     };
@@ -2593,7 +2595,11 @@ mod tests {
             // Live, with a flagship to go to
             (80, 0, flagship, None, "  [attached] api server · claude --model…    Ctrl-\\ background · Ctrl-] flagship"),
             (60, 0, flagship, None, "  [attached] api server · claude --mod…    Ctrl-\\ background"),
-            (44, 0, flagship, None, "  [attached] api server · claude --model op…"),
+            // The title goes before the way out: 46 columns hold both.
+            (46, 0, flagship, None, "  [attached] api server …    Ctrl-\\ background"),
+            (45, 0, flagship, None, "  [attached]    Ctrl-\\ background"),
+            (33, 0, flagship, None, "  [attached]    Ctrl-\\ background"),
+            (32, 0, flagship, None, "  [attached]"),
             // Live, with a task to go back to
             (80, 0, client, None, "  [attached] api server · clau…    Ctrl-\\ background · Ctrl-] back to web client"),
             (70, 0, client, None, "  [attached] api server · claude -…    Ctrl-\\ background · Ctrl-] back"),
