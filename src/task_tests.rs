@@ -541,9 +541,8 @@ fn resize_opens_the_window_before_the_child_is_signalled() {
     let mut t = spawn_sh(
         10,
         &format!(
-            "trap ': > {}' WINCH; : > {}; while :; do sleep 0.05; done",
-            winch.display(),
-            ready.display()
+            "cd '{}' || exit; trap ': > winch' WINCH; : > ready; while :; do sleep 0.05; done",
+            dir.display()
         ),
     );
     assert!(

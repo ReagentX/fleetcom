@@ -576,10 +576,7 @@ fn snapshot_ages_follow_the_lifecycle() {
     let mut s = sup(24, 80);
     spawn(
         &mut s,
-        format!(
-            "until test -e {}; do printf x; sleep 0.05; done",
-            stop.display()
-        ),
+        "until test -e stop; do printf x; sleep 0.05; done",
         dir.to_path_buf(),
     );
     let id = first_id(&mut s);
